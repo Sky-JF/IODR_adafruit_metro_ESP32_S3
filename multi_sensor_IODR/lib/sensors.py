@@ -13,6 +13,9 @@ LED control is handled by led.py.
 
 Sequential functions (read_all_sequential_one_shot / read_all_sequential)
 light only one tube LED at a time, cycling through the tubes on every read.
+
+read_one_tube_sequential_one_shot and read_one_tube_sequential serve to prevent blocking
+in main as all tubes are being read. 
 """
 
 import qwiic_veml6030
@@ -342,6 +345,35 @@ def read_all_sequential(sensor_list, sensor_name, configs,
         for i in range(len(accum)):
             accum[i] += readings[i]
     return [v / points_to_average for v in accum]
+
+def read_one_tube_sequential_one_shot(sensor, sensor_name, configs, tube_idx):
+    """
+    One ambient-subtracted reading for a single tube. Assumes all tube LEDs
+    are already off (true at the end of every previous tube read, since each
+    one waits wind_down_time before returning).
+    """
+    # ambient: all LEDs off
+    ambient = _read_single_sensor(sensor, sensor_name)
+
+    # signal: only this tube's LED on
+    led_ctrl.set_single_tube_led(tube_idx, led_ctrl.LED_ON)
+    led_ctrl.set_builtin_led(led_ctrl.LED_ON)
+    sleep(configs["wind_up_time"])
+    signal = _read_single_sensor(sensor, sensor_name)
+
+    # %%% power down fully before returning, so the next tube is not contaminated
+    led_ctrl.set_single_tube_led(tube_idx, led_ctrl.LED_OFF)
+    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
+    sleep(configs["wind_down_time"])
+
+    return signal - ambient + 0.1
+
+
+def read_one_tube_sequential(sensor, sensor_name, configs, tube_idx, points_to_average):
+    accum = 0.0
+    for _ in range(points_to_average):
+        accum += read_one_tube_sequential_one_shot(sensor, sensor_name, configs, tube_idx)
+    return accum / points_to_average
 
 # ---------------------------------------------------------------------------
 # OD calculation

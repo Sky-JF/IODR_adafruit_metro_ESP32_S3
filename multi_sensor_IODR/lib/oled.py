@@ -38,4 +38,7 @@ def write(message):
     userOLED.print(message)
     userOLED.display()
 
+#def next_line():
+
+
 

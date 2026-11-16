@@ -1,10 +1,5 @@
 """
-main.py — MUX-enabled, 3-sensor parallel version.
-
-Uses a SparkFun Qwiic I2C MUX (TCA9548A) to address all sensors that share
-a single I2C bus. All LEDs are wired in parallel, with their light up order
-determined by the functions in led_ctrl.py. MUX channels are quickly cycled
-to read each sensor before turning the LED off again.
+main.py — adafruit metro esp32-s3
 """
 
 
@@ -14,13 +9,13 @@ import sys
 
 import oled
 import sensors as sens
-#import config_routine
+#import config_routine   # Excluded currently since as726x is not in use
 import led_ctrl          # NeoPixel / builtin LED setup 
 from influxdb_lib import InfluxDBClient
 import wifi
 
 import qwiic_veml6030
-#import qwiic_as726x
+#import qwiic_as726x           # as726x sensor currently not in use
 import qwiic_tca9548a          # SparkFun Qwiic MUX driver
 
 # ---------------------------------------------------------------------------
@@ -114,8 +109,8 @@ configs = {
     "blank":          None,
     "blank_set":      False,
     "data":           [],
-    "wind_up_time":   0.5,
-    "wind_down_time": 0.5,
+    "wind_up_time":   0.25,
+    "wind_down_time": 0.25,
 }
 
 blank_values = [None] * len(MUX_CHANNELS)
@@ -213,6 +208,16 @@ def read_od_all_tubes():
         results.append((i + 1, od))           # tube numbers are 1-indexed
     return results
 
+# read the OD of a single tube (0-indexed), used by the non-blocking loop
+def read_od_one_tube(tube_idx):
+    if ACTIVE_SENSOR == "as726x":
+        sensor_list = AS726X_SENSORS
+    elif ACTIVE_SENSOR == "veml6030":
+        sensor_list = VEML_SENSORS
+    val   = sens.read_one_tube_sequential(sensor_list[tube_idx], ACTIVE_SENSOR, configs, tube_idx, POINTS_TO_AVERAGE)
+    blank = blank_values[tube_idx] if blank_values[tube_idx] is not None else val
+    od    = sens.compute_od(val, blank)
+    return (tube_idx + 1, od)             # tube numbers are 1-indexed
 
 # ---------------------------------------------------------------------------
 # Blank
@@ -263,6 +268,11 @@ last_od_read_time    = time.ticks_ms()
 last_upload_time     = time.ticks_ms()
 accumulated_readings = []
 
+# state for the one-tube-per-pass read cycle
+od_cycle_active  = False   # True while a cycle is partway through the tubes
+od_tube_idx      = 0       # next tube (0-indexed) to read in the current cycle
+od_cycle_results = []      # (tube_num, od) tuples collected so far this cycle
+
 blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP)  
 
 
@@ -275,12 +285,12 @@ def setup():
     else:
         print("Failed to initialize OLED")
 
-    print("IODR Redboard MicroPython (MUX) — starting up")
+    print("IODR Adafruit Metro ESP32-S3 MicroPython (MUX) — starting up")
     print("Active sensor:", ACTIVE_SENSOR)
     print("Device ID:", DEVICE_ID)
 
     oled.write(
-        f"IODR Redboard ID: {DEVICE_ID}  Sensor: {ACTIVE_SENSOR}"
+        f"IODR Metro ESP32-S3 ID: {DEVICE_ID}  Sensor: {ACTIVE_SENSOR}"
     )
 
     wifi.connect()
@@ -329,19 +339,41 @@ def setup():
 # ---------------------------------------------------------------------------
 def loop():
     global last_od_read_time, last_upload_time, accumulated_readings
+    global od_cycle_active, od_tube_idx, od_cycle_results
 
-    # --- OD read cycle ---
+    # --- OD read cycle: start a new cycle when the interval has elapsed ---
     now = time.ticks_ms()
-    if time.ticks_diff(now, last_od_read_time) >= OD_READ_INTERVAL_MS:
-        od_results = read_od_all_tubes()
-        for tube_num, od_val in od_results:
+    if (not od_cycle_active and time.ticks_diff(now, last_od_read_time) >= OD_READ_INTERVAL_MS):
+        od_cycle_active  = True
+        od_tube_idx      = 0
+        od_cycle_results = []
+
+    # --- OD read cycle: read one tube per pass through loop() ---
+    if od_cycle_active:
+        if SEQUENTIAL_LEDS:
+            tube_num, od_val = read_od_one_tube(od_tube_idx)
             print("Tube {}: OD = {:.4f}".format(tube_num, od_val))
-        print()
-        accumulated_readings.append(od_results)
-        last_od_read_time = time.ticks_ms()
+            od_cycle_results.append((tube_num, od_val))
+            od_tube_idx += 1
+            cycle_done = od_tube_idx >= len(MUX_CHANNELS) # Only enable sending data after all tubes have data to be sent
+        else:
+            # shared-pulse mode lights all tubes together, so it can't be
+            # split per tube; read everything in one pass (blocking, as before)
+            od_cycle_results = read_od_all_tubes()
+            for tube_num, od_val in od_cycle_results:
+                print("Tube {}: OD = {:.4f}".format(tube_num, od_val))
+            cycle_done = True
+
+        # cycle finished, so store results and restart the interval timer
+        if cycle_done:
+            print()
+            accumulated_readings.append(od_cycle_results)
+            od_cycle_active  = False
+            od_cycle_results = []
+            last_od_read_time = time.ticks_ms()
 
     # --- Upload cycle ---
-    if time.ticks_diff(time.ticks_ms(), last_upload_time) >= UPLOAD_INTERVAL_MS:
+    if cycle_done and time.ticks_diff(time.ticks_ms(), last_upload_time) >= UPLOAD_INTERVAL_MS:
         if accumulated_readings:
             averaged = average_od_readings(accumulated_readings)
             upload_to_influxdb(averaged)
@@ -353,21 +385,32 @@ def loop():
         print("Blank button pressed — re-calibrating...")
         set_blank()
         accumulated_readings = []
+        # discard any half-finished cycle so old and new blanks aren't mixed
+        od_cycle_active  = False
+        od_tube_idx      = 0
+        od_cycle_results = []
+        last_od_read_time = time.ticks_ms()
         print("Re-blank complete.")
 
-    time.sleep_ms(50)
+    time.sleep_ms(3)
 
 
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     # For debugging, use this infinite loop to connect mpremote before running
-    while DEBUG_MODE:
-        try:
-            line = input()
-            if line == "START":
-                break
-        except Exception:
-            pass
+    # In REPL mode of mpremote, type `import main` to intialize the program
+    # Then, type START to exit the infinite loop below
+    if DEBUG_MODE:
+        print("Waiting for START command...")
+
+        while True:
+            try:
+                line = input()
+                if line.strip() == "START":
+                    print("Starting program...")
+                    break
+            except Exception:
+                pass
 
     setup()
     try:

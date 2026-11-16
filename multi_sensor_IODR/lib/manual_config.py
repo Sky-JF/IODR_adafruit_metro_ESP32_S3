@@ -17,7 +17,7 @@ from secrets import INFLUX_DB_API_TOKEN
 DEVICE_ID           = 1
 UPLOAD_INTERVAL_MS  = 90_000
 OD_READ_INTERVAL_MS = 800
-POINTS_TO_AVERAGE   = 10
+POINTS_TO_AVERAGE   = 5
 
 # ---------------------------------------------------------------------------
 # Sensors / MUX
