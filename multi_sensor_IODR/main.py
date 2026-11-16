@@ -396,13 +396,14 @@ def loop():
 
 
 # ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    # For debugging, use this infinite loop to connect mpremote before running
-    # In REPL mode of mpremote, type `import main` to intialize the program
-    # Then, type START to exit the infinite loop below
+# REPL with `import main` followed by `main.run()`.
+def run():
+    # For debugging, connect with mpremote, then in the REPL type:
+    #     import main
+    #     main.run()
+    # and then type START when prompted.
     if DEBUG_MODE:
-        print("Waiting for START command...")
-
+        print('Type "START" to run')
         while True:
             try:
                 line = input()
@@ -418,22 +419,11 @@ if __name__ == "__main__":
             loop()
     except (KeyboardInterrupt, SystemExit):
         print("\nStopping data collection.")
-        led_ctrl.set_tube_leds(led_ctrl.LED_OFF)    
-        led_ctrl.set_builtin_led(led_ctrl.LED_OFF)  
+        led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+        led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
         mux.disable_all()
         sys.exit(0)
 
-# Function for compiled code
-# def run():
-#     import gc
-#     gc.collect()
-#     setup()
-#     try:
-#         while True:
-#             loop()
-#     except (KeyboardInterrupt, SystemExit):
-#         print("\nStopping data collection.")
-#         led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
-#         led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
-#         mux.disable_all()
-#         sys.exit(0)
+# This is called when booting the MCU
+if __name__ == "__main__":
+    run()
