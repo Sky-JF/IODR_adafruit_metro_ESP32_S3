@@ -49,7 +49,7 @@ This repository features two types of powershell scripts for Windows which are u
   - To upload a local file to the development board, use the command `mpremote.exe fs cp <local_file_path> :<microprocessor_file_path>` (e.g. `mpremote.exe fs cp ./lib/wifi.py :/lib/`).
   - To upload a file from github, use the command `mpremote.exe mip install github:<github_user>/<github_repository>` (e.g. `mpremote.exe mip install github:sparkfun/qwiic_veml6030_py`). Before uploading this file, make sure it is installed through pip.
 - `connect.ps1`
-  This script establishes serial communication with the boards and functions as a serial output/input for the program that is currently running on the development board. By default, this script enters REPL mode, which allows execution of python code inputted through the connection. To run any main file with the Metro ESP32-S3, input `import main` into the REPL command line. 
+  This script establishes serial communication with the boards and functions as a serial output/input for the program that is currently running on the development board. By default, this script enters REPL mode, which allows execution of python code inputted through the connection. To run any main file with the Metro ESP32-S3, input `import main` into the REPL command line, then input `main.run()`. 
 
 ## Dependencies
 - `mpremote` This package allows for executing some commands in the microcontroller as if it were a shell. This package is mainly used for uploading files to the development board and to establish serial communication.
