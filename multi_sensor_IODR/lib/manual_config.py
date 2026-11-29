@@ -59,7 +59,7 @@ INFLUXDB_BUCKET = "iodr_test"
 I2C_BUS_ID  = 0
 I2C_SCL_PIN = 48
 I2C_SDA_PIN = 47
-I2C_FREQ_HZ = 400_000
+I2C_FREQ_HZ = 10_000
 
 # ---------------------------------------------------------------------------
 # Buttons
