@@ -199,26 +199,44 @@ def read_light_all_tubes(points_to_average=POINTS_TO_AVERAGE):
 # ---------------------------------------------------------------------------
 # OD calculation per tube [4]
 # ---------------------------------------------------------------------------
-def read_od_all_tubes():
-    light_in = read_light_all_tubes(POINTS_TO_AVERAGE)
+def read_od_step():
+    """
+    Take ONE sample, then return. Blocks only for one wind_up + wind_down.
+      SEQUENTIAL_LEDS: one sample of the next tube.
+      Shared pulse:    one sample of all tubes (they light together).
+    Returns True once every tube has POINTS_TO_AVERAGE samples.
+    """
+    global od_tube_idx, od_sample_idx
+
+    if SEQUENTIAL_LEDS:
+        sensor_list = AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
+        od_sums[od_tube_idx] += sens.read_one_tube_sequential_one_shot(
+            sensor_list[od_tube_idx], ACTIVE_SENSOR, configs, od_tube_idx)
+        od_tube_idx += 1
+        if od_tube_idx >= len(MUX_CHANNELS):   # finished a round over all tubes
+            od_tube_idx = 0
+            od_sample_idx += 1
+    else:
+        readings = _read_all_channels_one_shot()
+        for i in range(len(readings)):
+            od_sums[i] += readings[i]
+        od_sample_idx += 1
+
+    return od_sample_idx >= POINTS_TO_AVERAGE
+
+
+def finish_od_cycle():
+    """Average the accumulated samples and compute OD per tube."""
     results = []
-    for i, val in enumerate(light_in):
+    for i in range(len(MUX_CHANNELS)):
+        val   = od_sums[i] / POINTS_TO_AVERAGE
         blank = blank_values[i] if blank_values[i] is not None else val
         od    = sens.compute_od(val, blank)
-        # (tube number 1-indexed, OD, blank used, light delta used)
-        results.append((i + 1, od, blank, val))
+        print("Tube {}: OD = {:.4f}  blank = {:.2f}  delta = {:.2f}".format(
+            i + 1, od, blank, val))
+        results.append((i + 1, od, blank, val))   # tube numbers are 1-indexed
+    print()
     return results
-
-
-def read_od_one_tube(tube_idx):
-    if ACTIVE_SENSOR == "as726x":
-        sensor_list = AS726X_SENSORS
-    elif ACTIVE_SENSOR == "veml6030":
-        sensor_list = VEML_SENSORS
-    val   = sens.read_one_tube_sequential(sensor_list[tube_idx], ACTIVE_SENSOR, configs, tube_idx, POINTS_TO_AVERAGE)
-    blank = blank_values[tube_idx] if blank_values[tube_idx] is not None else val
-    od    = sens.compute_od(val, blank)
-    return (tube_idx + 1, od, blank, val)
 
 # ---------------------------------------------------------------------------
 # Blank
@@ -277,10 +295,18 @@ last_od_read_time    = time.ticks_ms()
 last_upload_time     = time.ticks_ms()
 accumulated_readings = []
 
-# state for the one-tube-per-pass read cycle
-od_cycle_active  = False   # True while a cycle is partway through the tubes
-od_tube_idx      = 0       # next tube (0-indexed) to read in the current cycle
-od_cycle_results = []      # (tube_num, od) tuples collected so far this cycle
+# state for the one-sample-per-pass read cycle
+od_cycle_active = False   # True while a cycle is in progress
+od_tube_idx     = 0       # next tube (0-indexed) to sample this round
+od_sample_idx   = 0       # how many full rounds (samples per tube) are done
+od_sums         = []      # running sum of samples, one entry per tube
+
+def reset_od_cycle():
+    """Clear the in-progress cycle state."""
+    global od_tube_idx, od_sample_idx, od_sums
+    od_tube_idx   = 0
+    od_sample_idx = 0
+    od_sums       = [0.0] * len(MUX_CHANNELS)
 
 blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP)  
 
@@ -350,47 +376,28 @@ def setup():
 # ---------------------------------------------------------------------------
 def loop():
     global last_od_read_time, last_upload_time, accumulated_readings
-    global od_cycle_active, od_tube_idx, od_cycle_results
+    global od_cycle_active
 
-    cycle_done = False          # <-- added: was undefined when no cycle was active
-
+    # --- start a new cycle when the interval has elapsed ---
     now = time.ticks_ms()
-    if (not od_cycle_active and time.ticks_diff(now, last_od_read_time) >= OD_READ_INTERVAL_MS):
-        od_cycle_active  = True
-        od_tube_idx      = 0
-        od_cycle_results = []
+    if (not od_cycle_active and
+            time.ticks_diff(now, last_od_read_time) >= OD_READ_INTERVAL_MS):
+        reset_od_cycle()
+        od_cycle_active = True
 
+    # --- one sample per pass through loop() ---
     if od_cycle_active:
-        if SEQUENTIAL_LEDS:
-            tube_num, od_val, blank_val, delta_val = read_od_one_tube(od_tube_idx)
-            print("Tube {}: OD = {:.4f}  blank = {:.2f}  delta = {:.2f}".format(
-                tube_num, od_val, blank_val, delta_val))
-            od_cycle_results.append((tube_num, od_val, blank_val, delta_val))
-            od_tube_idx += 1
-            cycle_done = od_tube_idx >= len(MUX_CHANNELS)
-        else:
-            od_cycle_results = read_od_all_tubes()
-            for tube_num, od_val, blank_val, delta_val in od_cycle_results:
-                print("Tube {}: OD = {:.4f}  blank = {:.2f}  delta = {:.2f}".format(
-                    tube_num, od_val, blank_val, delta_val))
-            cycle_done = True
-
-
-        # cycle finished, so store results and restart the interval timer
-        if cycle_done:
-            print()
-            accumulated_readings.append(od_cycle_results)
-            od_cycle_active  = False
-            od_cycle_results = []
+        if read_od_step():
+            # every tube has all its samples: store results, restart timer
+            accumulated_readings.append(finish_od_cycle())
+            od_cycle_active   = False
             last_od_read_time = time.ticks_ms()
 
-    # --- Upload cycle ---
-    if cycle_done and time.ticks_diff(time.ticks_ms(), last_upload_time) >= UPLOAD_INTERVAL_MS:
-        if accumulated_readings:
-            averaged = average_od_readings(accumulated_readings)
-            upload_to_influxdb(averaged)
-            accumulated_readings = []
-        last_upload_time = time.ticks_ms()
+            # --- upload only here, after all tubes are done ---
+            if time.ticks_diff(last_od_read_time, last_upload_time) >= UPLOAD_INTERVAL_MS:
+                upload_to_influxdb(average_od_readings(accumulated_readings))
+                accumulated_readings = []
+                last_upload_time = time.ticks_ms()
 
     # --- Blank button ---
     if blank_button.value() == 0:
@@ -398,9 +405,8 @@ def loop():
         set_blank()
         accumulated_readings = []
         # discard any half-finished cycle so old and new blanks aren't mixed
-        od_cycle_active  = False
-        od_tube_idx      = 0
-        od_cycle_results = []
+        od_cycle_active   = False
+        reset_od_cycle()
         last_od_read_time = time.ticks_ms()
         print("Re-blank complete.")
 
