@@ -6,3 +6,4 @@ CLI_controller/images
 *.csv
 .notes
 *secrets.py
+*.mpy

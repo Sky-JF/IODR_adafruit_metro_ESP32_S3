@@ -8,3 +8,4 @@ python -m mpy_cross -o build/lib/sensors.mpy lib/sensors.py
 python -m mpy_cross -o build/lib/wifi.mpy lib/wifi.py
 python -m mpy_cross -o build/lib/manual_config.mpy lib/manual_config.py
 python -m mpy_cross -o build/lib/secrets.mpy lib/secrets.py
+python -m mpy_cross -o build/lib/dpad.mpy lib/dpad.py
