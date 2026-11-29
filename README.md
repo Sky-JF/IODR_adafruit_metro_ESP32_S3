@@ -99,3 +99,6 @@ This repository features two types of powershell scripts for Windows which are u
 - [GitHub repository for frontend data viewer](https://github.com/danolson1/IODR_project?tab=readme-ov-file#readme)
 - [Thingspeak data webpage](https://thingspeak.mathworks.com/channels/469909)
 - [Arduino Giga IODR repository](https://github.com/Sky-JF/IODR_Device)
+
+## **IMPORTANT NOTES**
+- Only use SHORT WIRES to connect the qwiic OLED to the closest qwiic connection to the Metro ESP32-S3. Longer wires may cause unpredictable behavior in the I2C bus. 

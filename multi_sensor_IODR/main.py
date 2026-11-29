@@ -33,7 +33,7 @@ from manual_config import (
     BLANK_BUTTON_PIN,
 )
 
-DEBUG_MODE = True
+DEBUG_MODE = False
 
 # ---------------------------------------------------------------------------
 # Hardware setup
@@ -205,10 +205,11 @@ def read_od_all_tubes():
     for i, val in enumerate(light_in):
         blank = blank_values[i] if blank_values[i] is not None else val
         od    = sens.compute_od(val, blank)
-        results.append((i + 1, od))           # tube numbers are 1-indexed
+        # (tube number 1-indexed, OD, blank used, light delta used)
+        results.append((i + 1, od, blank, val))
     return results
 
-# read the OD of a single tube (0-indexed), used by the non-blocking loop
+
 def read_od_one_tube(tube_idx):
     if ACTIVE_SENSOR == "as726x":
         sensor_list = AS726X_SENSORS
@@ -217,7 +218,7 @@ def read_od_one_tube(tube_idx):
     val   = sens.read_one_tube_sequential(sensor_list[tube_idx], ACTIVE_SENSOR, configs, tube_idx, POINTS_TO_AVERAGE)
     blank = blank_values[tube_idx] if blank_values[tube_idx] is not None else val
     od    = sens.compute_od(val, blank)
-    return (tube_idx + 1, od)             # tube numbers are 1-indexed
+    return (tube_idx + 1, od, blank, val)
 
 # ---------------------------------------------------------------------------
 # Blank
@@ -234,10 +235,11 @@ def set_blank():
 # ---------------------------------------------------------------------------
 # InfluxDB upload [3]
 # ---------------------------------------------------------------------------
-def upload_to_influxdb(od_results):
+def upload_to_influxdb(tube_results):
     wifi.reconnect_if_needed()
     print("Uploading to InfluxDB...")
-    db.write_od_data(DEVICE_ID, od_results)
+    db.write_tube_data(DEVICE_ID, tube_results)
+    #db.write_od_data(DEVICE_ID, tube_results) # Enable this line if only writing OD to InfluxDB
 
     temp = get_temperature()
     if temp is not None:
@@ -255,9 +257,16 @@ def average_od_readings(reading_list):
     result = []
     for t in range(num_tubes):
         tube_num = reading_list[0][t][0]
-        valid    = [r[t][1] for r in reading_list if r[t][1] >= -1.0]
-        avg      = sum(valid) / len(valid) if valid else -1.0
-        result.append((tube_num, avg))
+        valid    = [r[t] for r in reading_list if r[t][1] > -1.0]
+        if valid:
+            n = len(valid)
+            result.append((tube_num,
+                           sum(v[1] for v in valid) / n,   # OD
+                           sum(v[2] for v in valid) / n,   # blank
+                           sum(v[3] for v in valid) / n))  # light delta
+        else:
+            last = reading_list[-1][t]
+            result.append((tube_num, -1.0, last[2], last[3]))
     return result
 
 
@@ -341,28 +350,29 @@ def loop():
     global last_od_read_time, last_upload_time, accumulated_readings
     global od_cycle_active, od_tube_idx, od_cycle_results
 
-    # --- OD read cycle: start a new cycle when the interval has elapsed ---
+    cycle_done = False          # <-- added: was undefined when no cycle was active
+
     now = time.ticks_ms()
     if (not od_cycle_active and time.ticks_diff(now, last_od_read_time) >= OD_READ_INTERVAL_MS):
         od_cycle_active  = True
         od_tube_idx      = 0
         od_cycle_results = []
 
-    # --- OD read cycle: read one tube per pass through loop() ---
     if od_cycle_active:
         if SEQUENTIAL_LEDS:
-            tube_num, od_val = read_od_one_tube(od_tube_idx)
-            print("Tube {}: OD = {:.4f}".format(tube_num, od_val))
-            od_cycle_results.append((tube_num, od_val))
+            tube_num, od_val, blank_val, delta_val = read_od_one_tube(od_tube_idx)
+            print("Tube {}: OD = {:.4f}  blank = {:.2f}  delta = {:.2f}".format(
+                tube_num, od_val, blank_val, delta_val))
+            od_cycle_results.append((tube_num, od_val, blank_val, delta_val))
             od_tube_idx += 1
-            cycle_done = od_tube_idx >= len(MUX_CHANNELS) # Only enable sending data after all tubes have data to be sent
+            cycle_done = od_tube_idx >= len(MUX_CHANNELS)
         else:
-            # shared-pulse mode lights all tubes together, so it can't be
-            # split per tube; read everything in one pass (blocking, as before)
             od_cycle_results = read_od_all_tubes()
-            for tube_num, od_val in od_cycle_results:
-                print("Tube {}: OD = {:.4f}".format(tube_num, od_val))
+            for tube_num, od_val, blank_val, delta_val in od_cycle_results:
+                print("Tube {}: OD = {:.4f}  blank = {:.2f}  delta = {:.2f}".format(
+                    tube_num, od_val, blank_val, delta_val))
             cycle_done = True
+
 
         # cycle finished, so store results and restart the interval timer
         if cycle_done:

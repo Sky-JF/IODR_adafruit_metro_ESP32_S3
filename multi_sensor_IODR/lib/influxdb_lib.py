@@ -1,5 +1,5 @@
 """
-influxdb.py
+influxdb_lib.py
 -----------
 InfluxDB v2 upload library for MicroPython (SparkFun ESP32).
 Mirrors the uploadDataToInfluxDB() logic from the Arduino IODR project.
@@ -175,4 +175,27 @@ class InfluxDBClient:
         )
         status = self._post(line)
         print("InfluxDB raw light upload status:", status)
+        return status
+
+    def write_tube_data(self, device_id: int, tube_readings: list) -> int:
+        """
+        Upload OD, blank value and light delta for each tube.
+
+        Parameters
+        ----------
+        device_id     : int   IODR device number
+        tube_readings : list  list of (tube_number, od, blank, light_delta) tuples
+
+        Example line-protocol produced:
+            IODR_1,tube_number=1 OD=0.42,blank=1523.1,light_delta=1001.7
+        """
+        lines = []
+        for tube_number, od, blank, light_delta in tube_readings:
+            lines.append(
+                "IODR_{},tube_number={} OD={},blank={},light_delta={}".format(
+                    device_id, tube_number, od, blank, light_delta
+                )
+            )
+        status = self._post("\n".join(lines))
+        print("InfluxDB tube data upload status:", status)
         return status
