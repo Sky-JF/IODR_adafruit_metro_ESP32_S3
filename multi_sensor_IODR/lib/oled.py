@@ -22,6 +22,13 @@ import qwiic_oled
 import sys
 
 userOLED = qwiic_oled.QwiicLargeOled()
+
+# Character cell size in pixels for the default font on the 128x64 display
+# (5x8 glyph + 1 px spacing), giving 21 columns x 8 lines. If you change the
+# font type, update these two numbers.
+CHAR_WIDTH  = 6
+CHAR_HEIGHT = 8
+
 _initialized = False
 _line = 0          # current line index (0 = top). May equal _max_lines() when
                    # the screen is full; the screen is cleared lazily on the
@@ -34,7 +41,7 @@ _col = 0           # current column in characters (0 = left edge)
 # ---------------------------------------------------------------------------
 
 def _line_height():
-    return userOLED.get_font_height()
+    return CHAR_HEIGHT
 
 
 def _max_lines():
@@ -42,7 +49,7 @@ def _max_lines():
 
 
 def _max_cols():
-    return max(1, userOLED.get_lcd_width() // userOLED.get_font_width())
+    return max(1, userOLED.get_lcd_width() // CHAR_WIDTH)
 
 
 def _prepare_line():
@@ -52,7 +59,7 @@ def _prepare_line():
         userOLED.clear(userOLED.PAGE)
         _line = 0
         _col = 0
-    userOLED.set_cursor(_col * userOLED.get_font_width(), _line * _line_height())
+    userOLED.set_cursor(_col * CHAR_WIDTH, _line * _line_height())
 
 
 def _print_text(message):

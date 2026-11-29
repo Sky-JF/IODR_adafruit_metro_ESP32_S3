@@ -92,7 +92,7 @@ This repository features two types of powershell scripts for Windows which are u
 - SparkFun Spectral Sensor Breakout - AS726x Visible (Qwiic)
 - SparkFun AS7343 Spectral Sensor
 - SparkFun QWIIC Directional Pad
-- SparkFun QWIIC OLED 1.3"
+- SparkFun QWIIC OLED 1.3" (8 rows by 21 columns)
 
 ## Additional Projects
 - [Frontend data viewer](https://iodr-605db139538a.herokuapp.com)

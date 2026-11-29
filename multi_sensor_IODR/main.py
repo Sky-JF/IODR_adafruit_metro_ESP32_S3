@@ -13,6 +13,7 @@ import sensors as sens
 import led_ctrl          # NeoPixel / builtin LED setup 
 from influxdb_lib import InfluxDBClient
 import wifi
+from dpad import QwiicDPad, LEFT, RIGHT, CENTER
 
 import qwiic_veml6030
 #import qwiic_as726x           # as726x sensor currently not in use
@@ -40,6 +41,10 @@ DEBUG_MODE = False
 # ---------------------------------------------------------------------------
 i2c0 = machine.I2C(I2C_BUS_ID, scl=machine.Pin(I2C_SCL_PIN),
                    sda=machine.Pin(I2C_SDA_PIN), freq=I2C_FREQ_HZ)  
+
+# Qwiic Directional Pad (PCA9554 at 0x20) on the main I2C bus, used to pick
+# which OLED screen is shown.
+pad = QwiicDPad(i2c0)
 
 # Let SparkFun's qwiic_i2c layer create the wrapped driver — its chip
 # drivers expect writeCommand()/readBlock(), not raw machine.I2C methods.
@@ -197,6 +202,42 @@ def read_light_all_tubes(points_to_average=POINTS_TO_AVERAGE):
 
 
 # ---------------------------------------------------------------------------
+# Timing / cycle state
+# ---------------------------------------------------------------------------
+last_od_read_time    = time.ticks_ms()
+last_upload_time     = time.ticks_ms()
+accumulated_readings = []
+
+# state for the one-sample-per-pass read cycle
+od_cycle_active = False   # True while a cycle is in progress
+od_tube_idx     = 0       # next tube (0-indexed) to sample this round
+od_sample_idx   = 0       # how many full rounds (samples per tube) are done
+od_sums         = []      # running sum of samples, one entry per tube
+
+
+def reset_od_cycle():
+    """Clear the in-progress cycle state."""
+    global od_tube_idx, od_sample_idx, od_sums
+    od_tube_idx   = 0
+    od_sample_idx = 0
+    od_sums       = [0.0] * len(MUX_CHANNELS)
+
+
+# ---------------------------------------------------------------------------
+# OLED / display state
+# ---------------------------------------------------------------------------
+screen_idx         = 0      # 0 = all-tube OD summary, 1..N = individual tube N
+display_dirty      = True   # redraw the OLED on the next pass of loop()
+latest_results     = []     # (tube_num, od, blank, delta) from the last finished cycle
+latest_temp        = None   # temperature from the last finished cycle (None = no sensor)
+dpad_ok            = False  # True once the directional pad was found in setup()
+dpad_last          = None   # button seen on the previous pass (edge detection)
+num_failed_uploads = 0      # consecutive failed uploads
+DPAD_BLANK_HOLD_MS = 1500   # hold CENTER this long to start blanking
+center_hold_start  = None   # ticks_ms when CENTER was first seen held
+center_fired       = False  # blank already triggered for this hold
+
+# ---------------------------------------------------------------------------
 # OD calculation per tube [4]
 # ---------------------------------------------------------------------------
 def read_od_step():
@@ -238,34 +279,193 @@ def finish_od_cycle():
     print()
     return results
 
+
 # ---------------------------------------------------------------------------
 # Blank
 # ---------------------------------------------------------------------------
 def set_blank():
     global blank_values
+    oled.write("Setting blank values")
     print("Setting blank values for sensor:", ACTIVE_SENSOR)
     blank_values = read_light_all_tubes(POINTS_TO_AVERAGE)
     configs["blank"]     = blank_values
     configs["blank_set"] = True
     print("Blank set:", blank_values)
 
+    # OLED: show the new blank value for each tube (shown for 1.5 s)
+    oled.write("\n".join(build_blank_lines()))
+    time.sleep_ms(3000)
+
+
+# ---------------------------------------------------------------------------
+# OLED screens (21 characters x 8 lines)
+# ---------------------------------------------------------------------------
+def _fit(text, width=6):
+    """First `width` characters of text."""
+    return str(text)[:width]
+
+
+def build_summary_lines():
+    """
+    All-tube OD screen. Tubes 1-4 on the left, 5-8 on the right, temperature
+    on its own line. Tubes that are not included, or have no reading yet,
+    are left empty.
+
+        1: 0.42    5: 0.31
+        2: 0.38    6:
+        3:         7:
+        4:         8:
+
+        Temp: 23.57
+    """
+    od = {t: od_val for t, od_val, _, _ in latest_results}
+
+    def cell(tube_num):
+        value = _fit("{:.2f}".format(od[tube_num])) if tube_num in od else ""
+        return "{}: {:<6}".format(tube_num, value)
+
+    lines = ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
+    temp_s = "{:.2f}".format(latest_temp) if latest_temp is not None else ""
+    lines += ["", "Temp: {}".format(temp_s)]
+    return lines
+
+
+def build_tube_lines(tube_idx):
+    """
+    Individual tube screen (tube_idx is 0-indexed):
+
+        Tube: 1
+
+        OD:    0.42
+        Blank: 1523
+        Raw:   1001.70
+    """
+    tube_num = tube_idx + 1
+
+    blank = blank_values[tube_idx]
+    blank_s = str(int(blank)) if blank is not None else ""
+
+    od_s = raw_s = ""
+    for t, od_val, _, delta_val in latest_results:
+        if t == tube_num:
+            od_s  = "{:.2f}".format(od_val)
+            raw_s = "{:.2f}".format(delta_val)   # light in (LED on - LED off)
+            break
+
+    return ["Tube: {}".format(tube_num),
+            "",
+            "OD:    {}".format(od_s),
+            "Blank: {}".format(blank_s),
+            "Raw:   {}".format(raw_s)]
+
+def build_blank_lines():
+    """
+    Blank values screen. Tubes 1-4 on the left, 5-8 on the right. Tubes that
+    are not included are left empty.
+
+        Blank values
+        1: 1523    5: 1400
+        2: 1500    6:
+        3:         7:
+        4:         8:
+    """
+    def cell(tube_num):
+        idx = tube_num - 1
+        value = ""
+        if idx < len(blank_values) and blank_values[idx] is not None:
+            value = _fit(int(blank_values[idx]))
+        return "{}: {:<6}".format(tube_num, value)
+
+    lines = ["Blank values"]
+    lines += ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
+    return lines
+
+def refresh_display():
+    """Draw whichever screen is currently selected."""
+    if screen_idx == 0:
+        lines = build_summary_lines()
+    else:
+        lines = build_tube_lines(screen_idx - 1)
+    oled.write("\n".join(lines))
+
+
+def handle_dpad():
+    """
+    Right: summary -> tube 1 -> tube 2 -> ... -> last tube -> summary.
+    Left goes the opposite way. Acts once per press, not while held.
+    Holding CENTER for DPAD_BLANK_HOLD_MS returns True (blank request).
+    """
+    global dpad_last, screen_idx, display_dirty
+    global center_hold_start, center_fired
+    if not dpad_ok:
+        return False
+
+    try:
+        button = pad.get_button()
+    except OSError:
+        return False                # I2C hiccup: try again next pass
+
+    # --- hold CENTER to request a blank ---
+    blank_requested = False
+    if button == CENTER:
+        now = time.ticks_ms()
+        if center_hold_start is None:
+            center_hold_start = now
+        elif (not center_fired and
+              time.ticks_diff(now, center_hold_start) >= DPAD_BLANK_HOLD_MS):
+            center_fired    = True      # don't fire again until released
+            blank_requested = True
+    else:
+        center_hold_start = None
+        center_fired      = False
+
+    # --- left/right: change screen once per press ---
+    if button != dpad_last:
+        dpad_last = button
+        screens = len(MUX_CHANNELS) + 1   # summary + one screen per tube
+        if button == RIGHT:
+            screen_idx = (screen_idx + 1) % screens
+            display_dirty = True
+        elif button == LEFT:
+            screen_idx = (screen_idx - 1) % screens
+            display_dirty = True
+
+    return blank_requested
+
 
 # ---------------------------------------------------------------------------
 # InfluxDB upload [3]
 # ---------------------------------------------------------------------------
 def upload_to_influxdb(tube_results):
+    global num_failed_uploads
+
+    oled.write("Sending data to\nInfluxDB...")
     wifi.reconnect_if_needed()
     print("Uploading to InfluxDB...")
-    db.write_tube_data(DEVICE_ID, tube_results)
-    #db.write_od_data(DEVICE_ID, tube_results) # Enable this line if only writing OD to InfluxDB
+    od_status = db.write_tube_data(DEVICE_ID, tube_results)
+    #od_status = db.write_od_data(DEVICE_ID, tube_results) # Enable this line if only writing OD to InfluxDB
+    oled.write("OD code: {}".format(od_status))
 
     temp = get_temperature()
     if temp is not None:
-        db.write_temperature(DEVICE_ID, temp)
+        temp_status = db.write_temperature(DEVICE_ID, temp)
         print("Temperature uploaded: {:.2f} °C".format(temp))
+        oled.next_line()
+        oled.append("Temp code: {}".format(temp_status))
     else:
         pass
         #print("No temperature sensor found, skipping temperature upload.")
+
+    time.sleep(3)   # enough time to read the display
+
+    # InfluxDB answers 204 on success
+    if 200 <= od_status < 300:
+        num_failed_uploads = 0
+    else:
+        num_failed_uploads += 1
+        print("Failed uploads =", num_failed_uploads)
+        oled.write("Failed uploads = {}".format(num_failed_uploads))
+        time.sleep(3)
 
 
 def average_od_readings(reading_list):
@@ -288,26 +488,6 @@ def average_od_readings(reading_list):
     return result
 
 
-# ---------------------------------------------------------------------------
-# Timing state
-# ---------------------------------------------------------------------------
-last_od_read_time    = time.ticks_ms()
-last_upload_time     = time.ticks_ms()
-accumulated_readings = []
-
-# state for the one-sample-per-pass read cycle
-od_cycle_active = False   # True while a cycle is in progress
-od_tube_idx     = 0       # next tube (0-indexed) to sample this round
-od_sample_idx   = 0       # how many full rounds (samples per tube) are done
-od_sums         = []      # running sum of samples, one entry per tube
-
-def reset_od_cycle():
-    """Clear the in-progress cycle state."""
-    global od_tube_idx, od_sample_idx, od_sums
-    od_tube_idx   = 0
-    od_sample_idx = 0
-    od_sums       = [0.0] * len(MUX_CHANNELS)
-
 blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP)  
 
 
@@ -315,6 +495,8 @@ blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP
 # Setup
 # ---------------------------------------------------------------------------
 def setup():
+    global display_dirty, dpad_ok
+
     if oled.init():
         print("OLED initialized successfully")
     else:
@@ -330,7 +512,13 @@ def setup():
     oled.next_line()
     oled.append(f"Sensor: {ACTIVE_SENSOR}")
 
+    dpad_ok = pad.begin()
+    if not dpad_ok:
+        print("Directional pad not found — screen selection disabled.")
+
     wifi.connect()
+    oled.write("Connected wifi")
+    time.sleep(1)
 
     if ACTIVE_SENSOR == "veml6030":
         for i, veml in enumerate(VEML_SENSORS):
@@ -370,13 +558,18 @@ def setup():
     set_blank()
     print("Blank set. Starting continuous data collection.\n")
 
+    display_dirty = True    # draw the all-tube summary screen first
+
 
 # ---------------------------------------------------------------------------
 # Main loop [1]
 # ---------------------------------------------------------------------------
 def loop():
     global last_od_read_time, last_upload_time, accumulated_readings
-    global od_cycle_active
+    global od_cycle_active, display_dirty, latest_results, latest_temp
+
+    # --- directional pad: choose which screen to show / hold CENTER to blank ---
+    blank_requested = handle_dpad()
 
     # --- start a new cycle when the interval has elapsed ---
     now = time.ticks_ms()
@@ -389,26 +582,37 @@ def loop():
     if od_cycle_active:
         if read_od_step():
             # every tube has all its samples: store results, restart timer
-            accumulated_readings.append(finish_od_cycle())
+            latest_results = finish_od_cycle()
+            latest_temp    = get_temperature()
+            accumulated_readings.append(latest_results)
             od_cycle_active   = False
             last_od_read_time = time.ticks_ms()
+            display_dirty     = True
 
             # --- upload only here, after all tubes are done ---
             if time.ticks_diff(last_od_read_time, last_upload_time) >= UPLOAD_INTERVAL_MS:
                 upload_to_influxdb(average_od_readings(accumulated_readings))
                 accumulated_readings = []
                 last_upload_time = time.ticks_ms()
+                display_dirty = True    # upload messages replaced the screen
 
-    # --- Blank button ---
-    if blank_button.value() == 0:
-        print("Blank button pressed — re-calibrating...")
+    # --- Blank button (or CENTER held on the dpad) ---
+    if blank_button.value() == 0 or blank_requested:
+        print("Blank requested — re-calibrating...")
         set_blank()
         accumulated_readings = []
+        latest_results = []             # old ODs belong to the old blank
         # discard any half-finished cycle so old and new blanks aren't mixed
         od_cycle_active   = False
         reset_od_cycle()
         last_od_read_time = time.ticks_ms()
+        display_dirty     = True
         print("Re-blank complete.")
+
+    # --- redraw the OLED only when something changed ---
+    if display_dirty:
+        refresh_display()
+        display_dirty = False
 
     time.sleep_ms(3)
 
