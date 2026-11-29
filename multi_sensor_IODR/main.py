@@ -298,9 +298,11 @@ def setup():
     print("Active sensor:", ACTIVE_SENSOR)
     print("Device ID:", DEVICE_ID)
 
-    oled.write(
-        f"IODR Metro ESP32-S3 ID: {DEVICE_ID}  Sensor: {ACTIVE_SENSOR}"
-    )
+    oled.write("IODR Metro ESP32-S3")
+    oled.next_line()
+    oled.append(f"ID: {DEVICE_ID}")
+    oled.next_line()
+    oled.append(f"Sensor: {ACTIVE_SENSOR}")
 
     wifi.connect()
 
