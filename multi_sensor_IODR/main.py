@@ -633,16 +633,17 @@ def run():
             except Exception:
                 pass
 
-    setup()
     try:
+        setup()
         while True:
             loop()
-    except (KeyboardInterrupt, SystemExit):
-        print("\nStopping data collection.")
+    except Exception as e:
+        print(f"\nStopping data collection due to exception.")
+        sys.print_exception(e)
         led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
         led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
         mux.disable_all()
-        sys.exit(0)
+        machine.soft_reset()
 
 # This is called when booting the MCU
 if __name__ == "__main__":
