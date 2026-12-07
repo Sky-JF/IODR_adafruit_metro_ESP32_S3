@@ -1,3 +1,4 @@
+mpremote.exe fs mkdir ./lib
 mpremote.exe fs cp ./main.py :main.py
 mpremote.exe fs cp ./lib/sensors.py :/lib/
 #mpremote.exe fs cp ./lib/config_routine.py :/lib/
@@ -12,3 +13,4 @@ mpremote.exe fs cp ./lib/dpad.py :/lib/
 #mpremote.exe mip install github:sparkfun/qwiic_veml6030_py
 #mpremote.exe mip install github:sparkfun/qwiic_tca9548a_py
 #mpremote.exe mip install github:sparkfun/qwiic_oled_base_py
+#mpremote.exe mip install github:jposada202020/MicroPython_STTS22H

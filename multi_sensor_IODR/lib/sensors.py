@@ -20,6 +20,7 @@ in main as all tubes are being read.
 
 import qwiic_veml6030
 #import qwiic_as726x
+from micropython_stts22h import stts22h
 import machine
 import sys
 from time import sleep
@@ -33,6 +34,7 @@ from manual_config import (I2C_BUS_ID, I2C_SCL_PIN, I2C_SDA_PIN,
 # ---------------------------------------------------------------------------
 _veml   = None
 _as726x = None
+_stts22h = None
 
 
 def get_veml():
@@ -51,9 +53,18 @@ def get_as726x(i2c=None):
         _as726x = qwiic_as726x.QwiicAS726x(i2c)
     return _as726x
 
+def get_stts22h(i2c=None):
+    global _stts22h
+    if _stts22h is None:
+        if i2c is None:
+            i2c = machine.I2C(I2C_BUS_ID, scl=machine.Pin(I2C_SCL_PIN),
+                              sda=machine.Pin(I2C_SDA_PIN), freq=I2C_FREQ_HZ)  
+        _stts22h = stts22h.STTS22H(i2c)
+    return _stts22h
+
 
 # ---------------------------------------------------------------------------
-# Initialisation
+# Initialization
 # ---------------------------------------------------------------------------
 
 def init_veml6030():
@@ -76,6 +87,16 @@ def init_as726x(i2c=None):
         return False
     return True
 
+def init_stts22h(i2c=None):
+    sensor = get_stts22h(i2c)
+    try:
+        temp = sensor.temperature
+    except Exception as e:
+        print("Could not read stts22h. Check wiring:", e)
+        return False
+    sensor.output_data_rate = stts22h.ODR_25_HZ
+    return True
+
 
 # ---------------------------------------------------------------------------
 # Low-level single reads
@@ -83,6 +104,10 @@ def init_as726x(i2c=None):
 
 def read_veml6030():
     return get_veml().read_light()
+
+# Uses stts22h to read temperature
+def read_temperature():
+    return get_stts22h().temperature
 
 
 # ---------------------------------------------------------------------------

@@ -131,13 +131,6 @@ db = InfluxDBClient(
     bucket = INFLUXDB_BUCKET,
 )
 
-
-# ---------------------------------------------------------------------------
-# Temperature helper (unchanged) [1]
-# ---------------------------------------------------------------------------
-def get_temperature():
-    return None
-
 # ---------------------------------------------------------------------------
 # Fast multi-sensor read — single LED pulse, multiple reads
 # ---------------------------------------------------------------------------
@@ -446,7 +439,7 @@ def upload_to_influxdb(tube_results):
     #od_status = db.write_od_data(DEVICE_ID, tube_results) # Enable this line if only writing OD to InfluxDB
     oled.write("OD code: {}".format(od_status))
 
-    temp = get_temperature()
+    temp = sens.read_temperature()
     if temp is not None:
         temp_status = db.write_temperature(DEVICE_ID, temp)
         print("Temperature uploaded: {:.2f} °C".format(temp))
@@ -527,7 +520,7 @@ def setup():
             else:
                 veml.set_gain(VEML6030_GAIN)                  
                 veml.set_integ_time(VEML6030_INTEG_TIME_MS)   
-                print("VEML6030 tube {} on MUX ch {} initialised."
+                print("VEML6030 tube {} on MUX ch {} initialized."
                       .format(i + 1, MUX_CHANNELS[i]))
 
     elif ACTIVE_SENSOR == "as726x":
@@ -538,7 +531,7 @@ def setup():
                 print("AS726x tube {} failed to begin.".format(i + 1))
             else:
                 s.set_gain(AS726X_GAIN_CODE)   
-                print("AS726x tube {} on MUX ch {} initialised."
+                print("AS726x tube {} on MUX ch {} initialized."
                       .format(i + 1, MUX_CHANNELS[i]))
 
         # Run integration-time calibration on all tubes — the AS726x parts
@@ -557,6 +550,11 @@ def setup():
     print("\nSetting blank values — ensure tube holders contain blank solution.")
     set_blank()
     print("Blank set. Starting continuous data collection.\n")
+
+    if sens.init_stts22h():
+        print("STTS22H temperature sensor initialized.")
+    else:
+        print("STTS22H temperature sensor failed to initialize.")
 
     display_dirty = True    # draw the all-tube summary screen first
 
@@ -583,7 +581,7 @@ def loop():
         if read_od_step():
             # every tube has all its samples: store results, restart timer
             latest_results = finish_od_cycle()
-            latest_temp    = get_temperature()
+            latest_temp    = read_temperature()
             accumulated_readings.append(latest_results)
             od_cycle_active   = False
             last_od_read_time = time.ticks_ms()
