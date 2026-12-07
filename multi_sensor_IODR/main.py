@@ -581,7 +581,7 @@ def loop():
         if read_od_step():
             # every tube has all its samples: store results, restart timer
             latest_results = finish_od_cycle()
-            latest_temp    = read_temperature()
+            latest_temp    = sens.read_temperature()
             accumulated_readings.append(latest_results)
             od_cycle_active   = False
             last_od_read_time = time.ticks_ms()
