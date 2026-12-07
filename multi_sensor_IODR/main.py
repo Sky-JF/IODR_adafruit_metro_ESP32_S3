@@ -13,7 +13,7 @@ import sensors as sens
 import led_ctrl          # NeoPixel / builtin LED setup 
 from influxdb_lib import InfluxDBClient
 import wifi
-from dpad import QwiicDPad, LEFT, RIGHT, CENTER
+from dpad import QwiicDPad, LEFT, RIGHT, CENTER, UP
 
 import qwiic_veml6030
 #import qwiic_as726x           # as726x sensor currently not in use
@@ -422,6 +422,9 @@ def handle_dpad():
         elif button == LEFT:
             screen_idx = (screen_idx - 1) % screens
             display_dirty = True
+        elif button == UP:
+            screen_idx = 0
+            display_dirty = True # Reset to home screen if up is pressed
 
     return blank_requested
 
