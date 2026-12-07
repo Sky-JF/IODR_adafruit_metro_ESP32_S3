@@ -504,14 +504,14 @@ def setup():
     oled.append(f"ID: {DEVICE_ID}")
     oled.next_line()
     oled.append(f"Sensor: {ACTIVE_SENSOR}")
+    time.sleep(5) # Read for 5 seconds
 
     dpad_ok = pad.begin()
     if not dpad_ok:
         print("Directional pad not found — screen selection disabled.")
 
     wifi.connect()
-    oled.write("Connected wifi")
-    time.sleep(1)
+    time.sleep(5) # Read for 5 seconds
 
     if ACTIVE_SENSOR == "veml6030":
         for i, veml in enumerate(VEML_SENSORS):

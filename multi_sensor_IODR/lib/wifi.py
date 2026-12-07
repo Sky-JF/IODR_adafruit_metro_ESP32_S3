@@ -15,6 +15,7 @@ import network
 import time
 import sys
 from secrets import SSID, PASSWORD
+import oled
 
 # ---------------------------------------------------------------------------
 # Credentials — edit these to match your network
@@ -42,6 +43,7 @@ def connect():
     """
     if _station.isconnected():
         print("WiFi already connected. IP:", _station.ifconfig()[0])
+        print_wifi_status()
         return
 
     _station.active(True)
@@ -63,6 +65,8 @@ def connect():
     print("WiFi connected!")
     print("  IP address : {}".format(ip))
     print("  Gateway    : {}".format(gateway))
+
+    print_wifi_status()
 
 
 def disconnect():
@@ -86,3 +90,10 @@ def reconnect_if_needed():
     if not _station.isconnected():
         print("WiFi link lost — reconnecting...")
         connect()
+
+def print_wifi_status():
+    oled.write("Connected wifi")
+    oled.next_line()
+    oled.append(f"SSID: {SSID}")
+    oled.next_line()
+    oled.append(f"IP: {_station.ifconfig()[0]}")
