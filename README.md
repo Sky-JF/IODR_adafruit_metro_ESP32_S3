@@ -10,7 +10,7 @@ This project also features other programs that can be used to test the accuracy 
 This repository features three main programs for the development board:
 - `./CLI_controller/`
 
-  This program provides a CLI to manually control the IODR. The controller allows for selection and configuration of different sensors (veml6030, temt6000, as726x), measuring of optical density or sensor light values, automatic data collection of all sensor configurations, as well as saving data to download onto a computer. 
+  This program provides a CLI to manually control the IODR. The controller allows for selection and configuration of different sensors (veml6030, temt6000, as726x), measuring of optical density or sensor light values, automatic data collection of all sensor configurations, as well as saving data to download onto a computer. *The pin numbers need to be updated from the Sparkfun IoT redboard to the Adafruit Metro ESP32-S3 to be functional with the new board.*
   This program contains 2 scripts to download data collected while using the CLI:
   - `retreive_data.ps1`
     
@@ -20,14 +20,14 @@ This repository features three main programs for the development board:
     Retreives data collected from the test for all settings for both the veml6030 and the as726x sensors
 - `./single_sensor_IODR/`
 
-  This program functions like the Arduino Giga IODR, collecting data and sending it to the database, but with only one sensor. 
+  This program functions like the Arduino Giga IODR, collecting data and sending it to the database, but with only one sensor. *This program is currently deprecated since it has not been updated to function with the Adafruit Metro ESP32-S3. This program currently only functions with the Sparkfun IoT Redboard. Minor changes can be made to implement it in the new board. However, the `multi_sensor_IODR` program contains more features exclusive to the Adafruit board and compatibility with single-sensor setups (adjust `manual_configs.py` to set up a single-sensor IODR).* 
 - `./multi_sensor_IODR/`
 
-  This program implements reading of multiple sensors, similar to the Arduino Giga IODR.
+  This program implements reading of multiple sensors to calculate the optical density of test tubes. This also implements several additional features such as a OLED screen, directional pad control, and a temperature sensor. 
 
 Note: `./singe_sensor_IODR/` and `./multi_sensor_IODR/` both contain a file `secrets.py` which should be included in the `./lib` folder and which should contain sensitive information that is uploaded to the board. To create one of these files locally, use the `secrets_template.py`, fill in its variables, and rename it to `secrets.py`. 
 
-Additionally, several tests for different modules of each main program is included in `./module_tests`. To run these tests, simply upload the files and observe their serial output.
+Additionally, several tests for different modules of each main program is included in `./module_tests`. To run these tests, simply upload the files and observe their serial output. Some of these files use pin numbers from the Sparkfun IoT Redboard that need to be updated to be compatible with the Adafruit Metro ESP32-S3.
 
 The folder `./Physical_parts` contains the files used to 3D print the physical parts used in this project. 
 
@@ -49,13 +49,18 @@ This repository features two types of powershell scripts for Windows which are u
   - To upload a local file to the development board, use the command `mpremote.exe fs cp <local_file_path> :<microprocessor_file_path>` (e.g. `mpremote.exe fs cp ./lib/wifi.py :/lib/`).
   - To upload a file from github, use the command `mpremote.exe mip install github:<github_user>/<github_repository>` (e.g. `mpremote.exe mip install github:sparkfun/qwiic_veml6030_py`). Before uploading this file, make sure it is installed through pip.
 - `connect.ps1`
-  This script establishes serial communication with the boards and functions as a serial output/input for the program that is currently running on the development board. By default, this script enters REPL mode, which allows execution of python code inputted through the connection. To run any main file with the Metro ESP32-S3, input `import main` into the REPL command line, then input `main.run()`. 
+  This script establishes serial communication with the boards and functions as a serial output/input for the program that is currently running on the development board. By default, this script enters REPL mode, which allows execution of python code inputted through the connection. To run any main file with the Metro ESP32-S3, input `import main` into the REPL command line, then input `main.run()`.
+- `compile.ps1`
+  This script compiles all the `.py` files into `.mpy`, which optimizes file sizes. This is necessary as the Adafruit Metro ESP32-S3 only has 2 MB of RAM. All python files need to be written to RAM before being executed and the micropython wifi modules requires almost 1 MB of RAM to function. 
+- `upload_compile.ps1`
+  This script is identical to `upload.ps1`. However, this script uploads the `.mpy` versions of the software used by the IODR. Make sure only either the `.py` or `.mpy` are being uploaded to the microprocessor so space is not being wasted by duplicate files. The command `mpremote.exe fs rm <filename>` can be used to delete files saved in flash in the microprocessor. 
 
 ## Dependencies
 - `mpremote` This package allows for executing some commands in the microcontroller as if it were a shell. This package is mainly used for uploading files to the development board and to establish serial communication.
-- `sparkfun_qwiic_as726x` This package includes the library used to interface with the as726x sensor through I2C.
+- `sparkfun_qwiic-as726x` This package includes the library used to interface with the as726x sensor through I2C.
 - `sparkfun_qwiic_i2c` This package includes the dependencies needed to use the I2C interface that is provided by Sparkfun.
 - `sparkfun_qwiic_veml6030` This package includes the library used to interface with the veml6030 sensor through I2C.
+- `sparkfun_qwiic_tca9548a` This package includes the library used to control the qwiic MUX component. 
 
 ### How to install (Windows)
 1. Make sure python and pip are installed in your computer
@@ -66,14 +71,7 @@ This repository features two types of powershell scripts for Windows which are u
   ```
 3. Install dependencies
   ```
-  pip install esptool
-  pip install mpremote
-  pip install mpy-cross==1.27.0.post2
-  pip install sparkfun-qwiic-as726x
-  pip install sparkfun-qwiic-i2c
-  pip install sparkfun-qwiic-veml6030
-  pip install sparkfun-qwicc-tca9548a
-  pip install sparkfun-qwiic-oled-base
+  pip install -r requirements.txt
   ```
 
 ### Other useful dependencies
@@ -90,9 +88,10 @@ This repository features two types of powershell scripts for Windows which are u
 - SparkFun Ambient Light Sensor - VEML6030 (Qwiic)
 - SparkFun Ambient Light Sensor Breakout - TEMT6000
 - SparkFun Spectral Sensor Breakout - AS726x Visible (Qwiic)
-- SparkFun AS7343 Spectral Sensor
+- SparkFun Spectral Sensor - AS7343 (Qwiic)
 - SparkFun QWIIC Directional Pad
 - SparkFun QWIIC OLED 1.3" (8 rows by 21 columns)
+- SparkFun Temperature Sensor - STTS22H (Qwiic)
 
 ## Additional Projects
 - [Frontend data viewer](https://iodr-605db139538a.herokuapp.com)

@@ -1,0 +1,8 @@
+esptool
+mpremote
+mpy-cross==1.27.0.post2
+sparkfun-qwiic-as726x
+sparkfun-qwiic-i2c
+sparkfun-qwiic-veml6030
+sparkfun-qwicc-tca9548a
+sparkfun-qwiic-oled-base

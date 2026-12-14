@@ -12,9 +12,13 @@ mpremote.exe fs cp ./build/lib/oled.mpy :/lib/
 mpremote.exe fs cp ./build/lib/dpad.mpy :/lib/
 mpremote.exe fs cp ./build/lib/qwiic_veml6030.mpy :/lib/
 mpremote.exe fs cp ./build/lib/qwiic_tca9548a.mpy :/lib/
+# Currently not using the as726x sensor in any IODRs
+#mpremote.exe fs cp ./build/lib/qwiic_as726x.mpy :/lib/
 
 
+# Use these to upload the sparkfun libraries from github
 <#
+# The first 3 libraries do not need to be uploaded since they are compiled locally
 #mpremote.exe mip install github:sparkfun/qwiic_as726x_py
 #mpremote.exe mip install github:sparkfun/qwiic_veml6030_py
 #mpremote.exe mip install github:sparkfun/qwiic_tca9548a_py

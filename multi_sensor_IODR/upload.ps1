@@ -1,3 +1,5 @@
+# This script has become deprecated and is only here for reference on how to write an upload script
+
 mpremote.exe fs mkdir ./lib
 mpremote.exe fs cp ./main.py :main.py
 mpremote.exe fs cp ./lib/sensors.py :/lib/

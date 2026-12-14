@@ -10,5 +10,7 @@ python -m mpy_cross -o build/lib/manual_config.mpy lib/manual_config.py
 python -m mpy_cross -o build/lib/secrets.mpy lib/secrets.py
 python -m mpy_cross -o build/lib/dpad.mpy lib/dpad.py
 
+# This might need to be adjusted depending on the OS and folder structure being used
 python -m mpy_cross -o build/lib/qwiic_veml6030.mpy ../.venv/Lib/site-packages/qwiic_veml6030.py
 python -m mpy_cross -o build/lib/qwiic_tca9548a.mpy ../.venv/Lib/site-packages/qwiic_tca9548a.py
+python -m mpy_cross -o build/lib/qwiic_as726x.mpy ../.venv/Lib/site-packages/qwiic_as726x.py
