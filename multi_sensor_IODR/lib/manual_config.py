@@ -26,7 +26,7 @@ POINTS_TO_AVERAGE   = 5
 # Also, remember to select the correct NeoPixel LEDs below
 MUX_CHANNELS = (4, 5, 6, 7) #(2, 1) 
 
-# Which sensor corresponds to each MUX channel ("veml6030" or "as726x")
+# Which sensor corresponds to each MUX channel ("veml6030", "as7343", or "as726x")
 ACTIVE_SENSOR = "veml6030" 
 
 # Sensor settings applied to every tube during main.setup()

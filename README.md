@@ -102,7 +102,7 @@ This repository features two types of powershell scripts for Windows which are u
 ## D-pad controls
 - Left and right: Change screen from summary of all tubes (temperature and OD data) to individual tube data (blank values, raw readings, and OD) screens.
 - Up and down: Change screen to one of the following: summary of all tubes, network information, hardware information, or blank values of all tubes.
-- Center: Hold for 1.5 seconds to blank all tubes
+- Center: Hold for 1.5 seconds to blank. If the current screen is the tube summary screen, then all tubes are blanked. If the screen corresponds to a selected tube, then only that tube will be blanked. Press for less than 1.5 seconds to view instructions. 
 
 ## **IMPORTANT NOTES**
 - Only use SHORT WIRES to connect the qwiic OLED to the closest qwiic connection to the Metro ESP32-S3. Longer wires may cause unpredictable behavior in the I2C bus (such as signals with incorrect timing). 

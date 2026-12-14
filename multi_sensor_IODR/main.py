@@ -194,6 +194,14 @@ def read_light_all_tubes(points_to_average=POINTS_TO_AVERAGE):
             accum[i] += readings[i]
     return [v / points_to_average for v in accum]
 
+def read_light_one_tube(tube_idx, points_to_average=POINTS_TO_AVERAGE):
+    """Averaged, ambient-subtracted light for ONE tube (0-indexed). Blocking."""
+    if SEQUENTIAL_LEDS:
+        return sens.read_one_tube_sequential(
+            _sensor_list()[tube_idx], ACTIVE_SENSOR, configs, tube_idx,
+            points_to_average)
+    # shared pulse: all tubes light together, so read them all and keep one
+    return read_light_all_tubes(points_to_average)[tube_idx]
 
 # ---------------------------------------------------------------------------
 # Timing / cycle state
@@ -235,7 +243,9 @@ screen_idx         = 0      # 0 = summary, 1..N = individual tube N (left/right)
 vert_idx           = 0      # up/down page: 0 summary, 1 network, 2 hardware, 3 blank values
 VERT_PAGES         = 4
 last_od_status     = None   # HTTP status of the last OD upload
-last_temp_status   = None   # HTTP status of the last temperature uploaddisplay_dirty      = True   # redraw the OLED on the next pass of loop()
+last_temp_status   = None   # HTTP status of the last temperature upload
+display_dirty      = True   # redraw the OLED on the next pass of loop()
+show_instructions  = False  # True while the instruction screen is shown
 latest_results     = []     # (tube_num, od, blank, delta) from the last finished cycle
 latest_temp        = None   # temperature from the last finished cycle (None = no sensor)
 dpad_ok            = False  # True once the directional pad was found in setup()
@@ -336,18 +346,42 @@ def finish_od_cycle():
 # ---------------------------------------------------------------------------
 # Blank
 # ---------------------------------------------------------------------------
-def set_blank():
+def set_blank(tube_idx=None):
+    """Blank every tube, or only tube_idx (0-indexed) if given. Blocking."""
     global blank_values
-    oled.write("Setting blank values")
-    print("Setting blank values for sensor:", ACTIVE_SENSOR)
-    blank_values = read_light_all_tubes(POINTS_TO_AVERAGE)
-    configs["blank"]     = blank_values
-    configs["blank_set"] = True
-    print("Blank set:", blank_values)
 
-    # OLED: show the new blank value for each tube (shown for 1.5 s)
-    oled.write("\n".join(build_blank_lines()))
+    if tube_idx is None:
+        oled.write("Setting blank values")
+        print("Setting blank values for sensor:", ACTIVE_SENSOR)
+        blank_values = read_light_all_tubes(POINTS_TO_AVERAGE)
+        configs["blank"]     = blank_values
+        configs["blank_set"] = True
+        print("Blank set:", blank_values)
+        oled.write("\n".join(build_blank_lines()))
+    else:
+        tube_num = tube_idx + 1
+        oled.write("Setting blank value\nfor tube {}".format(tube_num))
+        print("Setting blank value for tube", tube_num)
+        reset_od_cycle()                        # LEDs off, drop any half-finished cycle
+        time.sleep(configs["wind_down_time"])   # let the sensor settle with the LEDs off
+        blank_values[tube_idx] = read_light_one_tube(tube_idx)
+        configs["blank"] = blank_values
+        print("Blank set for tube {}: {}".format(tube_num, blank_values[tube_idx]))
+        oled.write("Blank Values:\n\nTube {}: {}".format(
+            tube_num, int(blank_values[tube_idx])))
+
     time.sleep_ms(3000)
+
+
+def discard_tube_readings(tube_num):
+    """
+    Mark one tube's already-collected readings invalid (OD = -1.0) so they are
+    left out of the next upload average. They were computed with the old blank.
+    """
+    for cycle in accumulated_readings:
+        for i, r in enumerate(cycle):
+            if r[0] == tube_num:
+                cycle[i] = (tube_num, -1.0, r[2], r[3])
 
 
 # ---------------------------------------------------------------------------
@@ -475,9 +509,24 @@ def build_hardware_lines():
             "IODR ID: {}".format(DEVICE_ID),
             "Sensor: {}".format(ACTIVE_SENSOR)]
 
+def build_instruction_lines():
+    """
+    Instruction screen (21 characters x 8 lines), shown after a short press
+    of CENTER. Fill in the text of each line; leave a line as "" to keep it
+    empty.
+    """
+    return ["Instructions:", 
+            "",
+            "L/R: Single tube view",   
+            "U/D: Summary & info", 
+            "C press: instructions",  
+            "C hold:", "blank all or sel tube",]
+
 def refresh_display():
     """Draw whichever screen is currently selected."""
-    if screen_idx != 0:
+    if show_instructions:
+        lines = build_instruction_lines()
+    elif screen_idx != 0:
         lines = build_tube_lines(screen_idx - 1)
     elif vert_idx == 1:
         lines = build_network_lines()
@@ -492,11 +541,13 @@ def refresh_display():
 
 def handle_dpad():
     """
-    Right: summary -> tube 1 -> tube 2 -> ... -> last tube -> summary.
-    Left goes the opposite way. Acts once per press, not while held.
-    Holding CENTER for DPAD_BLANK_HOLD_MS returns True (blank request).
+    Right: summary -> tube 1 -> ... -> last tube -> summary. Left is the
+    opposite. Up/down cycle the info pages. Acts once per press, not while held.
+    CENTER: a short press (released before DPAD_BLANK_HOLD_MS) toggles the
+    instruction screen; holding it for DPAD_BLANK_HOLD_MS returns True
+    (blank request).
     """
-    global dpad_last, screen_idx, vert_idx, display_dirty
+    global dpad_last, screen_idx, vert_idx, display_dirty, show_instructions
     global center_hold_start, center_fired
     if not dpad_ok:
         return False
@@ -506,10 +557,10 @@ def handle_dpad():
     except OSError:
         return False                # I2C hiccup: try again next pass
 
-    # --- hold CENTER to request a blank ---
+    # --- CENTER: hold = blank, short press = instruction screen ---
     blank_requested = False
+    now = time.ticks_ms()
     if button == CENTER:
-        now = time.ticks_ms()
         if center_hold_start is None:
             center_hold_start = now
         elif (not center_fired and
@@ -517,12 +568,22 @@ def handle_dpad():
             center_fired    = True      # don't fire again until released
             blank_requested = True
     else:
+        # CENTER was just released: was it a short press?
+        if (center_hold_start is not None and not center_fired and
+                time.ticks_diff(now, center_hold_start) < DPAD_BLANK_HOLD_MS):
+            show_instructions = not show_instructions
+            display_dirty = True
         center_hold_start = None
         center_fired      = False
 
     # --- navigation: once per press ---
     if button != dpad_last:
         dpad_last = button
+
+        if button in (UP, DOWN, LEFT, RIGHT) and show_instructions:
+            show_instructions = False       # any direction leaves the instruction screen
+            display_dirty = True
+
         screens = len(MUX_CHANNELS) + 1   # summary + one screen per tube
         if button == RIGHT:
             vert_idx = 0
@@ -609,6 +670,8 @@ blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP
 def setup():
     global display_dirty, dpad_ok
 
+    setup_time_start = time.ticks_ms()
+
     if oled.init():
         print("OLED initialized successfully")
     else:
@@ -625,6 +688,7 @@ def setup():
     if not dpad_ok:
         print("Directional pad not found — screen selection disabled.")
 
+    oled.write("Connecting to wifi...")
     wifi.connect()
     time.sleep(5) # Read for 5 seconds
 
@@ -673,6 +737,8 @@ def setup():
 
     display_dirty = True    # draw the all-tube summary screen first
 
+    print(f"Duration of setup: {time.ticks_ms() - setup_time_start} ms")
+
 
 # ---------------------------------------------------------------------------
 # Main loop [1]
@@ -680,6 +746,8 @@ def setup():
 def loop():
     global last_od_read_time, last_upload_time, accumulated_readings
     global od_cycle_active, display_dirty, latest_results, latest_temp
+
+    #loop_time_start = time.ticks_ms()
 
     # --- directional pad: choose which screen to show / hold CENTER to blank ---
     blank_requested = handle_dpad()
@@ -709,12 +777,24 @@ def loop():
                 last_upload_time = time.ticks_ms()
                 display_dirty = True    # upload messages replaced the screen
 
-    # --- Blank button (or CENTER held on the dpad) ---
+    # --- Blank: the physical button blanks all tubes. CENTER held on the dpad
+    #     blanks only the tube being viewed, or all tubes on any other screen. ---
     if blank_button.value() == 0 or blank_requested:
-        print("Blank requested — re-calibrating...")
-        set_blank()
-        accumulated_readings = []
-        latest_results = []             # old ODs belong to the old blank
+        blank_tube = None
+        if blank_requested and screen_idx != 0 and not show_instructions:
+            blank_tube = screen_idx - 1          # 0-indexed
+
+        if blank_tube is None:
+            print("Blank requested — re-calibrating all tubes...")
+            set_blank()
+            accumulated_readings = []
+            latest_results = []                  # old ODs belong to the old blank
+        else:
+            print("Blank requested — re-calibrating tube {}...".format(blank_tube + 1))
+            set_blank(blank_tube)
+            discard_tube_readings(blank_tube + 1)    # other tubes' data is kept
+            latest_results = [r for r in latest_results if r[0] != blank_tube + 1]
+
         # discard any half-finished cycle so old and new blanks aren't mixed
         od_cycle_active   = False
         reset_od_cycle()
@@ -727,6 +807,7 @@ def loop():
         refresh_display()
         display_dirty = False
 
+    #print(f"Duration of loop: {time.ticks_ms() - loop_time_start} ms")
     time.sleep_ms(3)
 
 
