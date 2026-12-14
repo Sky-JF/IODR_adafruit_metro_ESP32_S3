@@ -100,5 +100,10 @@ This repository features two types of powershell scripts for Windows which are u
 - [Thingspeak data webpage](https://thingspeak.mathworks.com/channels/469909)
 - [Arduino Giga IODR repository](https://github.com/Sky-JF/IODR_Device)
 
+## D-pad controls
+- Left and right: Change screen from summary of all tubes (temperature and OD data) to individual tube data (blank values, raw readings, and OD) screens.
+- Up and down: Change screen to one of the following: summary of all tubes, network information, hardware information, or blank values of all tubes.
+- Center: Hold for 1.5 seconds to blank all tubes
+
 ## **IMPORTANT NOTES**
-- Only use SHORT WIRES to connect the qwiic OLED to the closest qwiic connection to the Metro ESP32-S3. Longer wires may cause unpredictable behavior in the I2C bus. 
+- Only use SHORT WIRES to connect the qwiic OLED to the closest qwiic connection to the Metro ESP32-S3. Longer wires may cause unpredictable behavior in the I2C bus (such as signals with incorrect timing). 

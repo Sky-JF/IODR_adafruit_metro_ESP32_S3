@@ -13,7 +13,8 @@ import sensors as sens
 import led_ctrl          # NeoPixel / builtin LED setup 
 from influxdb_lib import InfluxDBClient
 import wifi
-from dpad import QwiicDPad, LEFT, RIGHT, CENTER, UP
+import network
+from dpad import QwiicDPad, LEFT, RIGHT, CENTER, UP, DOWN
 
 import qwiic_veml6030
 #import qwiic_as726x           # as726x sensor currently not in use
@@ -207,20 +208,34 @@ od_tube_idx     = 0       # next tube (0-indexed) to sample this round
 od_sample_idx   = 0       # how many full rounds (samples per tube) are done
 od_sums         = []      # running sum of samples, one entry per tube
 
+# state for the non-blocking LED warm-up / cool-down of one sample
+SAMPLE_IDLE     = 0   # LEDs off and settled, ready to start a sample
+SAMPLE_WARMUP   = 1   # LED(s) on, waiting wind_up_time before the signal read
+SAMPLE_COOLDOWN = 2   # LED(s) off, waiting wind_down_time before the next sample
+sample_state    = SAMPLE_IDLE
+sample_t0       = 0   # ticks_ms when the current wait started
+sample_ambient  = []  # ambient readings for the tube(s) in the current sample
+
 
 def reset_od_cycle():
-    """Clear the in-progress cycle state."""
-    global od_tube_idx, od_sample_idx, od_sums
+    """Clear the in-progress cycle state and make sure the LEDs are off."""
+    global od_tube_idx, od_sample_idx, od_sums, sample_state
     od_tube_idx   = 0
     od_sample_idx = 0
     od_sums       = [0.0] * len(MUX_CHANNELS)
+    sample_state  = SAMPLE_IDLE
+    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
 
 
 # ---------------------------------------------------------------------------
 # OLED / display state
 # ---------------------------------------------------------------------------
-screen_idx         = 0      # 0 = all-tube OD summary, 1..N = individual tube N
-display_dirty      = True   # redraw the OLED on the next pass of loop()
+screen_idx         = 0      # 0 = summary, 1..N = individual tube N (left/right)
+vert_idx           = 0      # up/down page: 0 summary, 1 network, 2 hardware, 3 blank values
+VERT_PAGES         = 4
+last_od_status     = None   # HTTP status of the last OD upload
+last_temp_status   = None   # HTTP status of the last temperature uploaddisplay_dirty      = True   # redraw the OLED on the next pass of loop()
 latest_results     = []     # (tube_num, od, blank, delta) from the last finished cycle
 latest_temp        = None   # temperature from the last finished cycle (None = no sensor)
 dpad_ok            = False  # True once the directional pad was found in setup()
@@ -233,28 +248,73 @@ center_fired       = False  # blank already triggered for this hold
 # ---------------------------------------------------------------------------
 # OD calculation per tube [4]
 # ---------------------------------------------------------------------------
+def _sensor_list():
+    return AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
+
+
+def _read_sensor_value(sensor):
+    """One reading from one (MUX-proxied) sensor."""
+    if ACTIVE_SENSOR == "as726x":
+        sensor.take_measurements()
+        return sensor.get_calibrated_orange()
+    return float(sensor.read_light())
+
+
+def _sample_tubes():
+    """Tubes lit and read together in the current sample."""
+    if SEQUENTIAL_LEDS:
+        return range(od_tube_idx, od_tube_idx + 1)
+    return range(len(MUX_CHANNELS))          # shared pulse: all tubes at once
+
+
+def _set_sample_leds(on):
+    state = led_ctrl.LED_ON if on else led_ctrl.LED_OFF
+    if SEQUENTIAL_LEDS:
+        led_ctrl.set_single_tube_led(od_tube_idx, state)
+    else:
+        led_ctrl.set_tube_leds(state)
+    led_ctrl.set_builtin_led(state)
+
+
 def read_od_step():
     """
-    Take ONE sample, then return. Blocks only for one wind_up + wind_down.
-      SEQUENTIAL_LEDS: one sample of the next tube.
-      Shared pulse:    one sample of all tubes (they light together).
+    Advance the read cycle WITHOUT blocking. Call once per pass of loop().
+    The LED warm-up and cool-down are timed with ticks_ms instead of sleep.
+      SEQUENTIAL_LEDS: one tube per sample.
+      Shared pulse:    all tubes per sample (they light together).
     Returns True once every tube has POINTS_TO_AVERAGE samples.
     """
+    global sample_state, sample_t0, sample_ambient
     global od_tube_idx, od_sample_idx
 
-    if SEQUENTIAL_LEDS:
-        sensor_list = AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
-        od_sums[od_tube_idx] += sens.read_one_tube_sequential_one_shot(
-            sensor_list[od_tube_idx], ACTIVE_SENSOR, configs, od_tube_idx)
-        od_tube_idx += 1
-        if od_tube_idx >= len(MUX_CHANNELS):   # finished a round over all tubes
-            od_tube_idx = 0
-            od_sample_idx += 1
-    else:
-        readings = _read_all_channels_one_shot()
-        for i in range(len(readings)):
-            od_sums[i] += readings[i]
-        od_sample_idx += 1
+    sensors = _sensor_list()
+
+    if sample_state == SAMPLE_IDLE:
+        # LEDs are off and settled: ambient reading, then light up
+        sample_ambient = [_read_sensor_value(sensors[i]) for i in _sample_tubes()]
+        _set_sample_leds(True)
+        sample_t0    = time.ticks_ms()
+        sample_state = SAMPLE_WARMUP
+
+    elif sample_state == SAMPLE_WARMUP:
+        if time.ticks_diff(time.ticks_ms(), sample_t0) >= int(configs["wind_up_time"] * 1000):
+            for k, i in enumerate(_sample_tubes()):
+                # +0.1 prevents log(0) if signal == ambient
+                od_sums[i] += _read_sensor_value(sensors[i]) - sample_ambient[k] + 0.1
+            _set_sample_leds(False)
+            sample_t0    = time.ticks_ms()
+            sample_state = SAMPLE_COOLDOWN
+
+    elif sample_state == SAMPLE_COOLDOWN:
+        if time.ticks_diff(time.ticks_ms(), sample_t0) >= int(configs["wind_down_time"] * 1000):
+            sample_state = SAMPLE_IDLE
+            if SEQUENTIAL_LEDS:
+                od_tube_idx += 1
+                if od_tube_idx >= len(MUX_CHANNELS):   # finished a round over all tubes
+                    od_tube_idx = 0
+                    od_sample_idx += 1
+            else:
+                od_sample_idx += 1
 
     return od_sample_idx >= POINTS_TO_AVERAGE
 
@@ -304,8 +364,9 @@ def build_summary_lines():
     on its own line. Tubes that are not included, or have no reading yet,
     are left empty.
 
-        1: 0.42    5: 0.31
-        2: 0.38    6:
+        Summary of All Tubes:
+        1:  0.42   5:  0.31
+        2: -0.38   6:
         3:         7:
         4:         8:
 
@@ -314,10 +375,11 @@ def build_summary_lines():
     od = {t: od_val for t, od_val, _, _ in latest_results}
 
     def cell(tube_num):
-        value = _fit("{:.2f}".format(od[tube_num])) if tube_num in od else ""
+        value = _fit("{: .2f}".format(od[tube_num])) if tube_num in od else ""
         return "{}: {:<6}".format(tube_num, value)
 
-    lines = ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
+    lines = ["Summary of All Tubes:", ""]
+    lines += ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
     temp_s = "{:.2f}".format(latest_temp) if latest_temp is not None else ""
     lines += ["", "Temp: {}".format(temp_s)]
     return lines
@@ -345,7 +407,7 @@ def build_tube_lines(tube_idx):
             raw_s = "{:.2f}".format(delta_val)   # light in (LED on - LED off)
             break
 
-    return ["Tube: {}".format(tube_num),
+    return ["Tube {} Info:".format(tube_num),
             "",
             "OD:    {}".format(od_s),
             "Blank: {}".format(blank_s),
@@ -356,7 +418,8 @@ def build_blank_lines():
     Blank values screen. Tubes 1-4 on the left, 5-8 on the right. Tubes that
     are not included are left empty.
 
-        Blank values
+        Blank Values:
+
         1: 1523    5: 1400
         2: 1500    6:
         3:         7:
@@ -369,16 +432,61 @@ def build_blank_lines():
             value = _fit(int(blank_values[idx]))
         return "{}: {:<6}".format(tube_num, value)
 
-    lines = ["Blank values"]
+    lines = ["Blank Values:", ""]
     lines += ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
     return lines
 
+def build_network_lines():
+    """
+    Network info screen:
+
+        Network info: 
+        IP: 192.168.1.23
+        WiFi: connected
+        SSID: MyNetwork
+        Last upload codes:
+        OD:   204
+        Temp:
+        Failed Uploads: 
+    """
+    wlan = network.WLAN(network.STA_IF)
+    connected = wlan.isconnected()
+    ip = wlan.ifconfig()[0] if connected else ""
+    try:
+        ssid = wlan.config("ssid")
+    except Exception:
+        ssid = ""
+    od_s   = "" if last_od_status   is None else str(last_od_status)
+    temp_s = "" if last_temp_status is None else str(last_temp_status)
+    return ["Network info: ",
+            "WiFi: {}".format("connected" if connected else "NOT connected"),
+            "SSID: {}".format(_fit(ssid, 15)),
+            "IP: {}".format(ip),
+            "Last upload codes:",
+            "OD:   {}".format(od_s),
+            "Temp: {}".format(temp_s),
+            "Failed Uploads: {}".format(num_failed_uploads)]
+
+
+def build_hardware_lines():
+    return ["Hardware Info:",
+            "",
+            "IODR Metro ESP32-S3",
+            "IODR ID: {}".format(DEVICE_ID),
+            "Sensor: {}".format(ACTIVE_SENSOR)]
+
 def refresh_display():
     """Draw whichever screen is currently selected."""
-    if screen_idx == 0:
-        lines = build_summary_lines()
-    else:
+    if screen_idx != 0:
         lines = build_tube_lines(screen_idx - 1)
+    elif vert_idx == 1:
+        lines = build_network_lines()
+    elif vert_idx == 2:
+        lines = build_hardware_lines()
+    elif vert_idx == 3:
+        lines = build_blank_lines()
+    else:
+        lines = build_summary_lines()
     oled.write("\n".join(lines))
 
 
@@ -388,7 +496,7 @@ def handle_dpad():
     Left goes the opposite way. Acts once per press, not while held.
     Holding CENTER for DPAD_BLANK_HOLD_MS returns True (blank request).
     """
-    global dpad_last, screen_idx, display_dirty
+    global dpad_last, screen_idx, vert_idx, display_dirty
     global center_hold_start, center_fired
     if not dpad_ok:
         return False
@@ -412,19 +520,25 @@ def handle_dpad():
         center_hold_start = None
         center_fired      = False
 
-    # --- left/right: change screen once per press ---
+    # --- navigation: once per press ---
     if button != dpad_last:
         dpad_last = button
         screens = len(MUX_CHANNELS) + 1   # summary + one screen per tube
         if button == RIGHT:
+            vert_idx = 0
             screen_idx = (screen_idx + 1) % screens
             display_dirty = True
         elif button == LEFT:
+            vert_idx = 0
             screen_idx = (screen_idx - 1) % screens
             display_dirty = True
-        elif button == UP:
-            screen_idx = 0
-            display_dirty = True # Reset to home screen if up is pressed
+        elif button in (UP, DOWN):
+            if screen_idx != 0:
+                screen_idx = 0                  # on a tube screen: jump to the summary
+            else:
+                step = 1 if button == DOWN else -1
+                vert_idx = (vert_idx + step) % VERT_PAGES
+            display_dirty = True
 
     return blank_requested
 
@@ -433,18 +547,20 @@ def handle_dpad():
 # InfluxDB upload [3]
 # ---------------------------------------------------------------------------
 def upload_to_influxdb(tube_results):
-    global num_failed_uploads
+    global num_failed_uploads, last_od_status, last_temp_status
 
     oled.write("Sending data to\nInfluxDB...")
     wifi.reconnect_if_needed()
     print("Uploading to InfluxDB...")
     od_status = db.write_tube_data(DEVICE_ID, tube_results)
-    #od_status = db.write_od_data(DEVICE_ID, tube_results) # Enable this line if only writing OD to InfluxDB
+    last_od_status = od_status
     oled.write("OD code: {}".format(od_status))
 
+    last_temp_status = None
     temp = sens.read_temperature()
     if temp is not None:
         temp_status = db.write_temperature(DEVICE_ID, temp)
+        last_temp_status = temp_status
         print("Temperature uploaded: {:.2f} °C".format(temp))
         oled.next_line()
         oled.append("Temp code: {}".format(temp_status))
@@ -502,11 +618,7 @@ def setup():
     print("Active sensor:", ACTIVE_SENSOR)
     print("Device ID:", DEVICE_ID)
 
-    oled.write("IODR Metro ESP32-S3")
-    oled.next_line()
-    oled.append(f"ID: {DEVICE_ID}")
-    oled.next_line()
-    oled.append(f"Sensor: {ACTIVE_SENSOR}")
+    oled.write("\n".join(build_hardware_lines()))
     time.sleep(5) # Read for 5 seconds
 
     dpad_ok = pad.begin()
