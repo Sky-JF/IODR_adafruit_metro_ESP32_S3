@@ -74,6 +74,6 @@ BLANK_BUTTON_PIN = 14   # active-low, internal pull-up
 NUM_NP_LEDS = 8 # total number of neopixels
 NP_PIN  = 7
 # Which NeoPixel LEDs are being used [0-7] (e.g. `(4, 5, 6, 7)`)
-NP_IDX = (1, 2) #(4, 5, 6, 7) #(1, 2) 
+NP_IDX = (0, 1) #(4, 5, 6, 7) #(1, 2) 
 
 BUILTIN_LED_PIN = 13

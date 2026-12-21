@@ -15,6 +15,7 @@ from influxdb_lib import InfluxDBClient
 import wifi
 import network
 from dpad import QwiicDPad, LEFT, RIGHT, CENTER, UP, DOWN
+import oled_screens as screens
 
 import qwiic_veml6030
 #import qwiic_as726x           # as726x sensor currently not in use
@@ -359,7 +360,7 @@ def set_blank(tube_idx=None):
         configs["blank"]     = blank_values
         configs["blank_set"] = True
         print("Blank set:", blank_values)
-        oled.write("\n".join(build_blank_lines()))
+        oled.write("\n".join(screens.build_blank_lines(blank_values))) 
     else:
         tube_num = tube_idx + 1
         oled.write("Setting blank value\nfor tube {}".format(tube_num))
@@ -389,155 +390,37 @@ def discard_tube_readings(tube_num):
 # ---------------------------------------------------------------------------
 # OLED screens (21 characters x 8 lines)
 # ---------------------------------------------------------------------------
-def _fit(text, width=6):
-    """First `width` characters of text."""
-    return str(text)[:width]
+# Gain code to actual gain
+AS726X_GAIN_VALUES = {0: 1.0, 1: 3.7, 2: 16.0, 3: 64.0}     
 
 
-def build_summary_lines():
-    """
-    All-tube OD screen. Tubes 1-4 on the left, 5-8 on the right, temperature
-    on its own line. Tubes that are not included, or have no reading yet,
-    are left empty.
-
-        Summary of All Tubes:
-        1:  0.42   5:  0.31
-        2: -0.38   6:
-        3:         7:
-        4:         8:
-
-        Temp: 23.57
-    """
-    od = {t: od_val for t, od_val, _, _ in latest_results}
-
-    def cell(tube_num):
-        value = _fit("{: .2f}".format(od[tube_num])) if tube_num in od else ""
-        return "{}: {:<6}".format(tube_num, value)
-
-    lines = ["Summary of All Tubes:", ""]
-    lines += ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
-    temp_s = "{:.2f}".format(latest_temp) if latest_temp is not None else ""
-    lines += ["", "Temp: {}".format(temp_s)]
-    return lines
-
-
-def build_tube_lines(tube_idx):
-    """
-    Individual tube screen (tube_idx is 0-indexed):
-
-        Tube: 1
-
-        OD:    0.42
-        Blank: 1523
-        Raw:   1001.70
-    """
-    tube_num = tube_idx + 1
-
-    blank = blank_values[tube_idx]
-    blank_s = str(int(blank)) if blank is not None else ""
-
-    od_s = raw_s = ""
-    for t, od_val, _, delta_val in latest_results:
-        if t == tube_num:
-            od_s  = "{:.2f}".format(od_val)
-            raw_s = "{:.2f}".format(delta_val)   # light in (LED on - LED off)
-            break
-
-    return ["Tube {} Info:".format(tube_num),
-            "",
-            "OD:    {}".format(od_s),
-            "Blank: {}".format(blank_s),
-            "Raw:   {}".format(raw_s)]
-
-def build_blank_lines():
-    """
-    Blank values screen. Tubes 1-4 on the left, 5-8 on the right. Tubes that
-    are not included are left empty.
-
-        Blank Values:
-
-        1: 1523    5: 1400
-        2: 1500    6:
-        3:         7:
-        4:         8:
-    """
-    def cell(tube_num):
-        idx = tube_num - 1
-        value = ""
-        if idx < len(blank_values) and blank_values[idx] is not None:
-            value = _fit(int(blank_values[idx]))
-        return "{}: {:<6}".format(tube_num, value)
-
-    lines = ["Blank Values:", ""]
-    lines += ["{}  {}".format(cell(row + 1), cell(row + 5)) for row in range(4)]
-    return lines
-
-def build_network_lines():
-    """
-    Network info screen:
-
-        Network info: 
-        IP: 192.168.1.23
-        WiFi: connected
-        SSID: MyNetwork
-        Last upload codes:
-        OD:   204
-        Temp:
-        Failed Uploads: 
-    """
-    wlan = network.WLAN(network.STA_IF)
-    connected = wlan.isconnected()
-    ip = wlan.ifconfig()[0] if connected else ""
-    try:
-        ssid = wlan.config("ssid")
-    except Exception:
-        ssid = ""
-    od_s   = "" if last_od_status   is None else str(last_od_status)
-    temp_s = "" if last_temp_status is None else str(last_temp_status)
-    return ["Network info: ",
-            "WiFi: {}".format("connected" if connected else "NOT connected"),
-            "SSID: {}".format(_fit(ssid, 15)),
-            "IP: {}".format(ip),
-            "Last upload codes:",
-            "OD:   {}".format(od_s),
-            "Temp: {}".format(temp_s),
-            "Failed Uploads: {}".format(num_failed_uploads)]
-
-
-def build_hardware_lines():
-    return ["Hardware Info:",
-            "",
-            "IODR Metro ESP32-S3",
-            "IODR ID: {}".format(DEVICE_ID),
-            "Sensor: {}".format(ACTIVE_SENSOR)]
-
-def build_instruction_lines():
-    """
-    Instruction screen (21 characters x 8 lines), shown after a short press
-    of CENTER. Fill in the text of each line; leave a line as "" to keep it
-    empty.
-    """
-    return ["Instructions:", 
-            "",
-            "L/R: Single tube view",   
-            "U/D: Summary & info", 
-            "C press: instructions",  
-            "C hold:", "blank all or sel tube",]
+def hardware_lines():                                      
+    """Hardware screen with the actual gain and integration time."""
+    if ACTIVE_SENSOR == "veml6030":
+        gain, integ = VEML6030_GAIN, VEML6030_INTEG_TIME_MS
+    elif ACTIVE_SENSOR == "as7343":
+        gain, integ = AS7343_GAIN, configs.get("integ_time_ms")
+    else:  # as726x
+        gain  = AS726X_GAIN_VALUES.get(AS726X_GAIN_CODE)
+        integ = configs.get("integ_time_ms")
+    return screens.build_hardware_lines(gain, integ)
 
 def refresh_display():
     """Draw whichever screen is currently selected."""
-    if show_instructions:
-        lines = build_instruction_lines()
+    if show_instructions:                                 
+        lines = screens.build_instruction_lines()           
     elif screen_idx != 0:
-        lines = build_tube_lines(screen_idx - 1)
+        lines = screens.build_tube_lines(screen_idx - 1,
+                                         latest_results, blank_values)      
     elif vert_idx == 1:
-        lines = build_network_lines()
+        lines = screens.build_network_lines(last_od_status, last_temp_status,
+                                            num_failed_uploads)              
     elif vert_idx == 2:
-        lines = build_hardware_lines()
+        lines = hardware_lines()                               
     elif vert_idx == 3:
-        lines = build_blank_lines()
+        lines = screens.build_blank_lines(blank_values)                      
     else:
-        lines = build_summary_lines()
+        lines = screens.build_summary_lines(latest_results, latest_temp)    
     oled.write("\n".join(lines))
 
 
@@ -551,6 +434,7 @@ def handle_dpad():
     """
     global dpad_last, screen_idx, vert_idx, display_dirty, show_instructions
     global center_hold_start, center_fired
+    global show_instructions
     if not dpad_ok:
         return False
 
@@ -571,8 +455,7 @@ def handle_dpad():
             blank_requested = True
     else:
         # CENTER was just released: was it a short press?
-        if (center_hold_start is not None and not center_fired and
-                time.ticks_diff(now, center_hold_start) < DPAD_BLANK_HOLD_MS):
+        if center_hold_start is not None and not center_fired:
             show_instructions = not show_instructions
             display_dirty = True
         center_hold_start = None
@@ -587,12 +470,10 @@ def handle_dpad():
             display_dirty = True
 
         screens = len(MUX_CHANNELS) + 1   # summary + one screen per tube
-        if button == RIGHT:
-            vert_idx = 0
+        if button == RIGHT and vert_idx == 0:
             screen_idx = (screen_idx + 1) % screens
             display_dirty = True
-        elif button == LEFT:
-            vert_idx = 0
+        elif button == LEFT and vert_idx == 0:
             screen_idx = (screen_idx - 1) % screens
             display_dirty = True
         elif button in (UP, DOWN):
@@ -683,7 +564,7 @@ def setup():
     print("Active sensor:", ACTIVE_SENSOR)
     print("Device ID:", DEVICE_ID)
 
-    oled.write("\n".join(build_hardware_lines()))
+    oled.write("\n".join(hardware_lines()))
     time.sleep(5) # Read for 5 seconds
 
     dpad_ok = pad.begin()
@@ -715,7 +596,7 @@ def setup():
                 print("AS726x tube {} on MUX ch {} initialized."
                       .format(i + 1, MUX_CHANNELS[i]))
 
-    elif ACTIVE_SENSOR == "as7343":                        # CHANGED (new branch)
+    elif ACTIVE_SENSOR == "as7343":                       
         for i, s in enumerate(AS7343_SENSORS):
             s.set_gain(AS7343_GAIN)
             s.set_channels(6)   # only FXL is used; 6-ch mode reads 1 cycle instead of 3

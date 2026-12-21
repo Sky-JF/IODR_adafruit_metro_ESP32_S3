@@ -107,3 +107,4 @@ This repository features two types of powershell scripts for Windows which are u
 ## **IMPORTANT NOTES**
 - Only use SHORT WIRES to connect the qwiic OLED to the closest qwiic connection to the Metro ESP32-S3. Longer wires may cause unpredictable behavior in the I2C bus (such as signals with incorrect timing). 
 - Decreasing the I2C frequency can decrease how often the above issue occurs. However, this also slows down the OLED. 100 kHz was the selected middle ground to increase consistency. 
+- As specified in `config_routine.py`, the saturation value for the AS7343 sensor still needs to be determined and inputted into the file in order for it to find the optimal integration time. 

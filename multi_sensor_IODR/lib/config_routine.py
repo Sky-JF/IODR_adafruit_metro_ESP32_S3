@@ -33,6 +33,9 @@ import led_ctrl
 AS726X_SATURATION = 59923 * 0.999
 SUPPORTED_SENSORS = ("as726x", "as7343") 
 
+# WARNING: This value needs to be tested and adjusted
+AS7343_SATURATION = 65535 * 0.999
+
 # Ideal integration time = this fraction of the minimum saturating code,
 # so even the brightest tube sits at ~80% of full-scale on its blank.
 PERCENTAGE_REDUCTION = 0.8
@@ -57,7 +60,7 @@ def _saturation_value(configs, integ_code):
         # AS7343 ADC full scale = min(65535, (ATIME+1)*(ASTEP+1)), so it
         # depends on the integration code. A fixed 65535 would never be
         # reached for small codes and would bias the search high.
-        full_scale = min(65535, (integ_code + 1) * (AS7343_ASTEP_REG + 1))
+        full_scale = min(AS7343_SATURATION, (integ_code + 1) * (AS7343_ASTEP_REG + 1))
         return full_scale * 0.999
     return AS726X_SATURATION
 
@@ -168,6 +171,7 @@ def _apply_integration_code(configs, ideal_code, sensors_to_update):
     # LED duty-cycle formula (matches original config_routine)
     configs["wind_up_time"]   = integ_time_s / 10.0
     configs["wind_down_time"] = integ_time_s * 3.3
+    configs["integ_time_ms"] = integ_time_s * 1000.0   # CHANGED: for the hardware screen
 
     print("config_routine: ideal integration time code = {}".format(ideal_code))
     print("config_routine: integration period          = {:.2f} ms".format(
