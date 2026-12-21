@@ -19,11 +19,10 @@ mpremote.exe fs cp ./build/lib/oled_screens.mpy :/lib/
 
 
 # Use these to upload the sparkfun libraries from github
-<#
+
 # The first 3 libraries do not need to be uploaded since they are compiled locally
 #mpremote.exe mip install github:sparkfun/qwiic_as726x_py
 #mpremote.exe mip install github:sparkfun/qwiic_veml6030_py
 #mpremote.exe mip install github:sparkfun/qwiic_tca9548a_py
 mpremote.exe mip install github:sparkfun/qwiic_oled_base_py
 mpremote.exe mip install github:jposada202020/MicroPython_STTS22H
-#>

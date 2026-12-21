@@ -23,7 +23,7 @@ POINTS_TO_AVERAGE   = 5
 # Sensors / MUX
 # ---------------------------------------------------------------------------
 # Which MUX channels host the sensors (one sensor per channel)
-# Also, remember to select the correct NeoPixel LEDs below
+# Also, remember to select the correct NeoPixel LEDs below and that the channel order in this tuple matters!
 MUX_CHANNELS = (4, 5, 6, 7) # (3, 2)  #(2, 1) 
 
 # Which sensor corresponds to each MUX channel ("veml6030", "as7343", or "as726x")
@@ -74,6 +74,7 @@ BLANK_BUTTON_PIN = 14   # active-low, internal pull-up
 NUM_NP_LEDS = 8 # total number of neopixels
 NP_PIN  = 7
 # Which NeoPixel LEDs are being used [0-7] (e.g. `(4, 5, 6, 7)`)
+# Remember that the NeoPixel order matters in this tuple!
 NP_IDX = (4, 5, 6, 7) # (0, 1) #(1, 2) 
 
 BUILTIN_LED_PIN = 13
