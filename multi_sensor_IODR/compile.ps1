@@ -9,6 +9,7 @@ python -m mpy_cross -o build/lib/wifi.mpy lib/wifi.py
 python -m mpy_cross -o build/lib/manual_config.mpy lib/manual_config.py
 python -m mpy_cross -o build/lib/secrets.mpy lib/secrets.py
 python -m mpy_cross -o build/lib/dpad.mpy lib/dpad.py
+python -m mpy_cross -o build/lib/as7343.mpy lib/as7343.py
 
 # This might need to be adjusted depending on the OS and folder structure being used
 python -m mpy_cross -o build/lib/qwiic_veml6030.mpy ../.venv/Lib/site-packages/qwiic_veml6030.py

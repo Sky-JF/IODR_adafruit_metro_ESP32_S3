@@ -9,7 +9,7 @@ import sys
 
 import oled
 import sensors as sens
-#import config_routine   # Excluded currently since as726x is not in use
+import config_routine   # Exclude when not using as726x or as7343
 import led_ctrl          # NeoPixel / builtin LED setup 
 from influxdb_lib import InfluxDBClient
 import wifi
@@ -19,6 +19,7 @@ from dpad import QwiicDPad, LEFT, RIGHT, CENTER, UP, DOWN
 import qwiic_veml6030
 #import qwiic_as726x           # as726x sensor currently not in use
 import qwiic_tca9548a          # SparkFun Qwiic MUX driver
+from as7343 import AS7343
 
 # ---------------------------------------------------------------------------
 # Config
@@ -28,7 +29,7 @@ import qwiic_tca9548a          # SparkFun Qwiic MUX driver
 from manual_config import (
     DEVICE_ID, UPLOAD_INTERVAL_MS, OD_READ_INTERVAL_MS, POINTS_TO_AVERAGE,
     MUX_CHANNELS, ACTIVE_SENSOR,
-    VEML6030_GAIN, VEML6030_INTEG_TIME_MS, AS726X_GAIN_CODE,
+    VEML6030_GAIN, VEML6030_INTEG_TIME_MS, AS726X_GAIN_CODE, AS7343_GAIN,
     SEQUENTIAL_LEDS, 
     INFLUXDB_HOST, INFLUXDB_PORT, INFLUXDB_TOKEN, INFLUXDB_ORG, INFLUXDB_BUCKET,
     I2C_BUS_ID, I2C_SCL_PIN, I2C_SDA_PIN, I2C_FREQ_HZ,
@@ -99,13 +100,27 @@ def _make_as726x_for_channel(ch):
     mux.enable_channels(ch)
     return MuxedSensor(mux, ch, qwiic_as726x.QwiicAS726x())   # no i2c arg
 
+def _make_as7343_for_channel(ch):                         
+    mux.disable_all()
+    mux.enable_channels(ch)
+    try:
+        # The AS7343 driver takes the raw machine.I2C object, not the qwiic wrapper.
+        # Its constructor does a soft reset and raises OSError if the chip is absent.
+        dev = AS7343(i2c0)
+    except OSError:
+        print("ERROR: AS7343 not found on MUX ch {}. Check wiring.".format(ch))
+        sys.exit(1)
+    return MuxedSensor(mux, ch, dev)
+
+VEML_SENSORS    = []                                   
+AS726X_SENSORS  = []
+AS7343_SENSORS  = []
 if ACTIVE_SENSOR == "veml6030":
     VEML_SENSORS   = [_make_veml_for_channel(ch) for ch in MUX_CHANNELS]
-    AS726X_SENSORS = []
+elif ACTIVE_SENSOR == "as7343":                            
+    AS7343_SENSORS = [_make_as7343_for_channel(ch) for ch in MUX_CHANNELS]
 else:
-    VEML_SENSORS   = []
     AS726X_SENSORS = [_make_as726x_for_channel(ch) for ch in MUX_CHANNELS]
-
 
 # ---------------------------------------------------------------------------
 # Shared configs dict (used by sensors.py and config_routine.py) [1][2]
@@ -140,50 +155,31 @@ db = InfluxDBClient(
 # window — the channel switch is microseconds compared to the millisecond-
 # scale integration time of the sensors.
 def _read_all_channels_one_shot():
-    """
-    Performs one ambient + one signal read across all MUX channels using
-    a single shared LED pulse. Returns ambient-subtracted readings, one
-    per channel, in the same order as MUX_CHANNELS.
-    """
-    sensor_list = AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
+    sensor_list = _sensor_list()                           
 
     # --- ambient (LED off) ---
-    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)    
-    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)  
+    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
     time.sleep(configs["wind_up_time"])
-    ambient = []
-    for s in sensor_list:
-        if ACTIVE_SENSOR == "as726x":
-            s.take_measurements()
-            ambient.append(s.get_calibrated_orange())
-        else:
-            ambient.append(float(s.read_light()))
+    ambient = [_read_sensor_value(s) for s in sensor_list] 
 
     # --- signal (LED on) ---
-    led_ctrl.set_tube_leds(led_ctrl.LED_ON)    
-    led_ctrl.set_builtin_led(led_ctrl.LED_ON)  
+    led_ctrl.set_tube_leds(led_ctrl.LED_ON)
+    led_ctrl.set_builtin_led(led_ctrl.LED_ON)
     time.sleep(configs["wind_up_time"])
-    signal = []
-    for s in sensor_list:
-        if ACTIVE_SENSOR == "as726x":
-            s.take_measurements()
-            signal.append(s.get_calibrated_orange())
-        else:
-            signal.append(float(s.read_light()))
+    signal = [_read_sensor_value(s) for s in sensor_list]   
 
-    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)    
-    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)  
+    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
     time.sleep(configs["wind_down_time"])
 
-    # +0.1 to avoid log(0) downstream, matching sensors.py behaviour [4]
     return [signal[i] - ambient[i] + 0.1 for i in range(len(sensor_list))]
 
 
 def read_light_all_tubes(points_to_average=POINTS_TO_AVERAGE):
     """Average several one-shot reads across all tubes."""
     if SEQUENTIAL_LEDS:
-        sensor_list = AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
-        return sens.read_all_sequential(sensor_list, ACTIVE_SENSOR, configs,
+        return sens.read_all_sequential(_sensor_list(), ACTIVE_SENSOR, configs, 
                                         points_to_average)
 
     n = len(MUX_CHANNELS)
@@ -248,12 +244,18 @@ center_fired       = False  # blank already triggered for this hold
 # ---------------------------------------------------------------------------
 # OD calculation per tube [4]
 # ---------------------------------------------------------------------------
-def _sensor_list():
-    return AS726X_SENSORS if ACTIVE_SENSOR == "as726x" else VEML_SENSORS
+def _sensor_list():                                        
+    if ACTIVE_SENSOR == "as7343":
+        return AS7343_SENSORS
+    if ACTIVE_SENSOR == "as726x":
+        return AS726X_SENSORS
+    return VEML_SENSORS
 
 
 def _read_sensor_value(sensor):
     """One reading from one (MUX-proxied) sensor."""
+    if ACTIVE_SENSOR == "as7343":                         
+        return sens.read_as7343_orange(sensor)             # FXL (~600 nm)
     if ACTIVE_SENSOR == "as726x":
         sensor.take_measurements()
         return sensor.get_calibrated_orange()
@@ -648,6 +650,18 @@ def setup():
                 s.set_gain(AS726X_GAIN_CODE)   
                 print("AS726x tube {} on MUX ch {} initialized."
                       .format(i + 1, MUX_CHANNELS[i]))
+
+    elif ACTIVE_SENSOR == "as7343":                        # CHANGED (new branch)
+        for i, s in enumerate(AS7343_SENSORS):
+            s.set_gain(AS7343_GAIN)
+            s.set_channels(6)   # only FXL is used; 6-ch mode reads 1 cycle instead of 3
+            print("AS7343 tube {} on MUX ch {} initialized."
+                  .format(i + 1, MUX_CHANNELS[i]))
+
+        print("\nCalibrating AS7343 integration time across all tubes...")
+        config_routine.find_ideal_integration_time_multi(configs, AS7343_SENSORS)
+        print("Calibration complete. wind_up={:.4f}s  wind_down={:.4f}s".format(
+            configs["wind_up_time"], configs["wind_down_time"]))
 
         # Run integration-time calibration on all tubes — the AS726x parts
         # are identical, and configs["wind_up_time"] / wind_down_time are

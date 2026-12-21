@@ -20,6 +20,7 @@ in main as all tubes are being read.
 
 import qwiic_veml6030
 #import qwiic_as726x
+from as7343 import AS7343                      
 from micropython_stts22h import stts22h
 import machine
 import sys
@@ -34,6 +35,7 @@ from manual_config import (I2C_BUS_ID, I2C_SCL_PIN, I2C_SDA_PIN,
 # ---------------------------------------------------------------------------
 _veml   = None
 _as726x = None
+_as7343 = None
 _stts22h = None
 
 
@@ -62,6 +64,20 @@ def get_stts22h(i2c=None):
         _stts22h = stts22h.STTS22H(i2c)
     return _stts22h
 
+def get_as7343(i2c=None):                    
+    global _as7343
+    if _as7343 is None:
+        if i2c is None:
+            i2c = machine.I2C(I2C_BUS_ID, scl=machine.Pin(I2C_SCL_PIN),
+                              sda=machine.Pin(I2C_SDA_PIN), freq=I2C_FREQ_HZ)
+        _as7343 = AS7343(i2c)
+    return _as7343
+
+def read_as7343_orange(sensor):                        
+    """One fresh FXL (~600 nm) reading. Restarts the sensor each time so the
+    18-value FIFO is aligned and taken after the LED has settled."""
+    sensor.stop_measurement()          # needs the active=False driver fix
+    return sensor.read()["FXL"]
 
 # ---------------------------------------------------------------------------
 # Initialization
@@ -97,6 +113,14 @@ def init_stts22h(i2c=None):
     sensor.output_data_rate = stts22h.ODR_25_HZ
     return True
 
+def init_as7343(i2c=None):                             
+    try:
+        sensor = get_as7343(i2c)
+    except OSError:
+        print("as7343 sensor not found. Check wiring.", file=sys.stderr)
+        return False
+    sensor.set_gain(16)
+    return True
 
 # ---------------------------------------------------------------------------
 # Low-level single reads
@@ -165,6 +189,8 @@ def _read_sensor(sensor_name):
         s = get_as726x()
         s.take_measurements()
         return [s.get_calibrated_orange()]   # orange channel only
+    elif sensor_name == "as7343":                     
+        return [read_as7343_orange(get_as7343())]
     else:
         raise ValueError("Unknown sensor: " + sensor_name)
 
@@ -279,6 +305,27 @@ def read_all_as726x(as726x_list, configs, points_to_average=10):
 
     return [v / points_to_average for v in accum]
 
+def read_all_as7343(as7343_list, configs, points_to_average=10):  
+    """Same as read_all_as726x, but reads the FXL (orange) channel."""
+    num_tubes = len(as7343_list)
+    accum = [0.0] * num_tubes
+
+    for _ in range(points_to_average):
+        led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
+        led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+        sleep(configs["wind_up_time"])
+        ambient = [_read_single_sensor(s, "as7343") for s in as7343_list]
+
+        led_ctrl.set_builtin_led(led_ctrl.LED_ON)
+        led_ctrl.set_tube_leds(led_ctrl.LED_ON)
+        sleep(configs["wind_up_time"])
+        for t, s in enumerate(as7343_list):
+            accum[t] += (_read_single_sensor(s, "as7343") - ambient[t] + 0.1)
+
+    led_ctrl.set_builtin_led(led_ctrl.LED_OFF)
+    led_ctrl.set_tube_leds(led_ctrl.LED_OFF)
+    return [v / points_to_average for v in accum]
+
 # ---------------------------------------------------------------------------
 # Sequential (one LED at a time) multi-tube reads
 # ---------------------------------------------------------------------------
@@ -301,6 +348,8 @@ def _read_single_sensor(sensor, sensor_name):
         return sensor.get_calibrated_orange()   # orange channel only
     elif sensor_name == "veml6030":
         return float(sensor.read_light())
+    elif sensor_name == "as7343":                      
+        return read_as7343_orange(sensor)
     else:
         raise ValueError("Unknown sensor: " + sensor_name)
 
@@ -417,7 +466,7 @@ def compute_od(light_in, blank_val):
 
 
 # ---------------------------------------------------------------------------
-# Settings adjustment (unchanged from original)
+# Settings adjustment 
 # ---------------------------------------------------------------------------
 
 def adjust_veml6030_settings():
@@ -464,3 +513,15 @@ def adjust_as726x_settings():
                 break
         except ValueError:
             pass
+
+def adjust_as7343_settings():                 
+    valid_gains = {0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048}
+    while True:
+        try:
+            gain = float(input("Insert gain value [0.5 ... 2048, powers of 2]: "))
+            if gain in valid_gains:
+                get_as7343().set_gain(gain)    # ADAPT: gain value vs. code
+                break
+        except ValueError:
+            pass
+    print("Integration time is set by config_routine (ATIME, with ASTEP=999).")

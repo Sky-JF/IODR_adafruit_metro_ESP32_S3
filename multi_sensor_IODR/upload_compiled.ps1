@@ -12,6 +12,7 @@ mpremote.exe fs cp ./build/lib/oled.mpy :/lib/
 mpremote.exe fs cp ./build/lib/dpad.mpy :/lib/
 mpremote.exe fs cp ./build/lib/qwiic_veml6030.mpy :/lib/
 mpremote.exe fs cp ./build/lib/qwiic_tca9548a.mpy :/lib/
+mpremote.exe fs cp ./build/lib/as7343.mpy :/lib/
 # Currently not using the as726x sensor in any IODRs
 #mpremote.exe fs cp ./build/lib/qwiic_as726x.mpy :/lib/
 
