@@ -40,6 +40,70 @@ from manual_config import (
 DEBUG_MODE = False
 
 # ---------------------------------------------------------------------------
+# Blank value saving helpers
+# ---------------------------------------------------------------------------
+
+import json
+import os
+
+BLANK_FILE = "blank_values.json"
+
+
+def _blank_signature():
+    """Settings that make a saved blank invalid if they change."""
+    if ACTIVE_SENSOR == "veml6030":
+        sig = {"sensor": ACTIVE_SENSOR,
+               "gain": VEML6030_GAIN, "integ": VEML6030_INTEG_TIME_MS}
+    elif ACTIVE_SENSOR == "as7343":
+        sig = {"sensor": ACTIVE_SENSOR, "gain": AS7343_GAIN}
+    else:
+        sig = {"sensor": ACTIVE_SENSOR, "gain": AS726X_GAIN_CODE}
+    return {k: str(v) for k, v in sig.items()}   # str() so JSON round-trips equal
+
+
+def save_blank_values():
+    """Write blank_values to flash, keyed by MUX channel (not tube position)."""
+    data = {
+        "signature": _blank_signature(),
+        "blanks": {str(ch): blank_values[i] for i, ch in enumerate(MUX_CHANNELS)},
+    }
+    try:
+        # write to a temp file first so a power loss can't corrupt the good one
+        with open(BLANK_FILE + ".tmp", "w") as f:
+            json.dump(data, f)
+        try:
+            os.remove(BLANK_FILE)
+        except OSError:
+            pass
+        os.rename(BLANK_FILE + ".tmp", BLANK_FILE)
+        print("Blank values saved to", BLANK_FILE)
+    except OSError as e:
+        print("Could not save blank values:", e)
+
+
+def load_blank_values():
+    """
+    Return a list with one entry per entry in MUX_CHANNELS: the saved blank,
+    or None if that channel has no saved value. All None if there is no file,
+    it is unreadable, or the sensor/gain settings no longer match.
+    """
+    n = len(MUX_CHANNELS)
+    try:
+        with open(BLANK_FILE) as f:
+            data = json.load(f)
+        if data["signature"] != _blank_signature():
+            print("Saved blanks are for different sensor settings; ignoring.")
+            return [None] * n
+        saved = data["blanks"]
+        vals = []
+        for ch in MUX_CHANNELS:
+            v = saved.get(str(ch))
+            vals.append(float(v) if v is not None else None)
+        return vals
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [None] * n
+
+# ---------------------------------------------------------------------------
 # Hardware setup
 # ---------------------------------------------------------------------------
 i2c0 = machine.I2C(I2C_BUS_ID, scl=machine.Pin(I2C_SCL_PIN),
@@ -360,6 +424,7 @@ def set_blank(tube_idx=None):
         configs["blank"]     = blank_values
         configs["blank_set"] = True
         print("Blank set:", blank_values)
+        save_blank_values()
         oled.write("\n".join(screens.build_blank_lines(blank_values))) 
     else:
         tube_num = tube_idx + 1
@@ -369,7 +434,9 @@ def set_blank(tube_idx=None):
         time.sleep(configs["wind_down_time"])   # let the sensor settle with the LEDs off
         blank_values[tube_idx] = read_light_one_tube(tube_idx)
         configs["blank"] = blank_values
+        configs["blank_set"] = True
         print("Blank set for tube {}: {}".format(tube_num, blank_values[tube_idx]))
+        save_blank_values()
         oled.write("Blank Values:\n\nTube {}: {}".format(
             tube_num, int(blank_values[tube_idx])))
 
@@ -552,6 +619,7 @@ blank_button = machine.Pin(BLANK_BUTTON_PIN, machine.Pin.IN, machine.Pin.PULL_UP
 # ---------------------------------------------------------------------------
 def setup():
     global display_dirty, dpad_ok
+    global blank_values
 
     setup_time_start = time.ticks_ms()
 
@@ -621,9 +689,18 @@ def setup():
         print("Calibration complete. wind_up={:.4f}s  wind_down={:.4f}s".format(
             configs["wind_up_time"], configs["wind_down_time"]))
 
-    print("\nSetting blank values — ensure tube holders contain blank solution.")
-    set_blank()
-    print("Blank set. Starting continuous data collection.\n")
+    loaded = load_blank_values()
+    if any(v is not None for v in loaded):
+        blank_values         = loaded
+        configs["blank"]     = blank_values
+        configs["blank_set"] = True
+        print("Loaded saved blank values:", blank_values)
+        oled.write("Loaded saved blanks")
+        time.sleep(2)
+    else:
+        print("\nMismatched saved blanks — ensure tube holders contain blank solution.")
+        set_blank()
+    print("Blank ready. Starting continuous data collection.\n")
 
     if sens.init_stts22h():
         print("STTS22H temperature sensor initialized.")
