@@ -1,8 +1,10 @@
 """
 config_routine.py
 -----------------
-Finds the ideal integration time for the AS726x sensor using binary search
-on the orange channel (~610 nm).
+Finds the ideal integration time for the AS726x or AS7343 sensor using
+binary search on the orange channel (AS726x: ~610 nm, AS7343: FXL ~600 nm).
+
+The sensor type is read from configs["sensor"] ("as726x" or "as7343").
 
 Two modes:
   * find_ideal_integration_time(configs)
@@ -27,8 +29,9 @@ import led_ctrl
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-# Orange channel saturates at ~59923; use 99.9% to handle slight jitter
-ORANGE_SATURATION_VALUE = 59923 * 0.999
+# AS726x orange saturates at ~59923; use 99.9% to handle jitter
+AS726X_SATURATION = 59923 * 0.999
+SUPPORTED_SENSORS = ("as726x", "as7343") 
 
 # Ideal integration time = this fraction of the minimum saturating code,
 # so even the brightest tube sits at ~80% of full-scale on its blank.
@@ -38,18 +41,60 @@ PERCENTAGE_REDUCTION = 0.8
 MIN_INTEG_CODE = 1
 MAX_INTEG_CODE = 255
 
+# AS7343 integration time = (ATIME+1)*(ASTEP+1)*2.78 us.
+# The driver takes microseconds. 2780 us -> ASTEP = 998 (the driver forces
+# ASTEP even), i.e. ~2.777 ms per step. ATIME = code, so the (k+1)*2.8 ms
+# math below holds for both sensors.
+AS7343_STEP_US   = 2780
+AS7343_ASTEP_REG = 998
+
 
 # ---------------------------------------------------------------------------
-# Public entry point: single-sensor (unchanged)
+# sensor-specific shims (the only driver-specific calls)
+# ---------------------------------------------------------------------------
+def _saturation_value(configs, integ_code):
+    if configs["sensor"] == "as7343":
+        # AS7343 ADC full scale = min(65535, (ATIME+1)*(ASTEP+1)), so it
+        # depends on the integration code. A fixed 65535 would never be
+        # reached for small codes and would bias the search high.
+        full_scale = min(65535, (integ_code + 1) * (AS7343_ASTEP_REG + 1))
+        return full_scale * 0.999
+    return AS726X_SATURATION
+
+
+def _get_default_sensor(configs):
+    if configs["sensor"] == "as7343":
+        return sensors.get_as7343()
+    return sensors.get_as726x()
+
+
+def _set_integ(sensor, integ_code, configs):
+    if configs["sensor"] == "as7343":
+        sensor.stop_measurement()   # don't change ATIME/ASTEP mid-measurement
+        sensor.set_integration_time(AS7343_STEP_US, repeat=integ_code + 1)
+    else:
+        sensor.set_integration_time(integ_code)
+
+
+def _read_orange(sensor, configs):
+    """One fresh orange-channel reading (replaces take_measurements + getter)."""
+    if configs["sensor"] == "as7343":
+        return sensors.read_as7343_orange(sensor)   # FXL, ~600 nm
+    sensor.take_measurements()
+    return sensor.get_calibrated_orange()
+
+
+# ---------------------------------------------------------------------------
+# Public entry point: single-sensor
 # ---------------------------------------------------------------------------
 def find_ideal_integration_time(configs):  
     """Original single-sensor calibration. See module docstring."""
-    if configs.get("sensor") != "as726x":
-        print("config_routine: sensor is not as726x, skipping.")
+    if configs.get("sensor") not in SUPPORTED_SENSORS: 
+        print("config_routine: sensor is not as726x/as7343, skipping.")  
         return
 
-    print("config_routine: searching for ideal AS726x integration time "
-          "(single sensor, orange channel)...")
+    print("config_routine: searching for ideal {} integration time "
+          "(single sensor, orange channel)...".format(configs["sensor"]))  
 
     ideal_code = _binary_search_saturation_single(configs)  
     ideal_code = max(1, int(ideal_code * PERCENTAGE_REDUCTION))
@@ -71,9 +116,9 @@ def find_ideal_integration_time_multi(configs, sensor_list,
     Parameters
     ----------
     configs     : dict        - shared configs dict; modified in-place
-    sensor_list : list        - list of AS726x sensor objects (one per tube).
-                                These can be raw QwiicAS726x instances or
-                                MuxedSensor proxies; if they're MuxedSensor
+    sensor_list : list        - list of AS726x or AS7343 sensor objects (one
+                                per tube). These can be raw driver instances
+                                or MuxedSensor proxies; if they're MuxedSensor
                                 proxies the mux/channels args are optional.
     mux         : optional    - QwiicTCA9548A instance, used only if the
                                 sensors aren't already MUX-aware proxies.
@@ -82,17 +127,17 @@ def find_ideal_integration_time_multi(configs, sensor_list,
 
     LEDs (parallel-wired across tubes) are controlled through led.py.
     """
-    if configs.get("sensor") != "as726x":
-        print("config_routine: sensor is not as726x, skipping.")
+    if configs.get("sensor") not in SUPPORTED_SENSORS:  
+        print("config_routine: sensor is not as726x/as7343, skipping.")  
         return
 
     if not sensor_list:
         print("config_routine: empty sensor_list, nothing to calibrate.")
         return
 
-    print("config_routine: searching for ideal AS726x integration time "
+    print("config_routine: searching for ideal {} integration time "
           "across {} sensors (brightest-wins, orange channel)...".format(
-              len(sensor_list)))
+              configs["sensor"], len(sensor_list))) 
 
     ideal_code = _binary_search_saturation_multi(
         configs, sensor_list, mux, channels
@@ -109,15 +154,16 @@ def find_ideal_integration_time_multi(configs, sensor_list,
 def _apply_integration_code(configs, ideal_code, sensors_to_update):
     """
     Push ideal_code to the sensor(s) and update wind times in configs.
-    If sensors_to_update is None, falls back to sensors.get_as726x().
+    If sensors_to_update is None, falls back to the default sensor object
+    for configs["sensor"].
     """
     integ_time_s = (ideal_code + 1) * 2.8 / 1000.0
 
     if sensors_to_update is None:
-        sensors.get_as726x().set_integration_time(ideal_code)
+        _set_integ(_get_default_sensor(configs), ideal_code, configs)
     else:
         for s in sensors_to_update:
-            s.set_integration_time(ideal_code)
+            _set_integ(s, ideal_code, configs)
 
     # LED duty-cycle formula (matches original config_routine)
     configs["wind_up_time"]   = integ_time_s / 10.0
@@ -141,13 +187,13 @@ def _binary_search_saturation_single(configs):
     while left < right:
         mid  = (left + right) // 2
         read = _read_orange_at_integ_time_single(configs, mid)  
-        if read >= ORANGE_SATURATION_VALUE:
+        if read >= _saturation_value(configs, mid):  
             right = mid
         else:
             left = mid + 1
 
     final_read = _read_orange_at_integ_time_single(configs, left)  
-    if final_read < ORANGE_SATURATION_VALUE:
+    if final_read < _saturation_value(configs, left):  
         print("config_routine: WARNING -- orange channel never saturated. "
               "Using max integration time code ({}).".format(MAX_INTEG_CODE))
         return MAX_INTEG_CODE
@@ -159,7 +205,7 @@ def _read_orange_at_integ_time_single(configs, integ_code):
     configs["wind_up_time"]   = max(integ_time_s, integ_time_s / 10.0)
     configs["wind_down_time"] = integ_time_s * 3.3
 
-    sensors.get_as726x().set_integration_time(integ_code)
+    _set_integ(_get_default_sensor(configs), integ_code, configs)
 
     read_list  = sensors.read_light(configs)   # [orange_value]  
     orange_val = read_list[0]
@@ -186,7 +232,7 @@ def _binary_search_saturation_multi(configs, sensor_list, mux, channels):
         max_orange = _read_max_orange_at_integ_time(
             configs, mid, sensor_list, mux, channels
         )  
-        if max_orange >= ORANGE_SATURATION_VALUE:
+        if max_orange >= _saturation_value(configs, mid): 
             if best_saturating_code is None or mid < best_saturating_code:
                 best_saturating_code = mid
             right = mid          # brightest saturates, try shorter
@@ -220,7 +266,7 @@ def _read_max_orange_at_integ_time(configs, integ_code,
 
     # Push the candidate integration code to every sensor
     for s in sensor_list:
-        s.set_integration_time(integ_code)
+        _set_integ(s, integ_code, configs)
 
     # --- ambient (LED off) ---
     led_ctrl.set_builtin_led(led_ctrl.LED_OFF)  
@@ -231,8 +277,7 @@ def _read_max_orange_at_integ_time(configs, integ_code,
         if mux is not None and channels is not None:
             mux.disable_all()
             mux.enable_channels(channels[i])
-        s.take_measurements()
-        ambient.append(s.get_calibrated_orange())
+        ambient.append(_read_orange(s, configs))  
 
     # --- signal (LED on) ---
     led_ctrl.set_builtin_led(led_ctrl.LED_ON)  
@@ -243,8 +288,7 @@ def _read_max_orange_at_integ_time(configs, integ_code,
         if mux is not None and channels is not None:
             mux.disable_all()
             mux.enable_channels(channels[i])
-        s.take_measurements()
-        signal.append(s.get_calibrated_orange())
+        signal.append(_read_orange(s, configs))  
 
     led_ctrl.set_builtin_led(led_ctrl.LED_OFF)  
     led_ctrl.set_tube_leds(led_ctrl.LED_OFF)    
